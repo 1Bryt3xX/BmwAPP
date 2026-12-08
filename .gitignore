@@ -28,3 +28,6 @@ desktop.ini
 host-server/.browser-profile/
 .browser-profile/
 **/.browser-profile/
+host-server/
+**/.browser-profile/
+kit/localization/diagnostic-full.*.json
