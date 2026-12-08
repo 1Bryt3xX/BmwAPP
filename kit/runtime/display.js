@@ -185,7 +185,12 @@ class Display {
                 this._lost();                       // (shows the HMI's bar again)
             }, 1500);
         });
-        gpu.on('ccu', (v) => { if (this.gpu !== gpu) return; if (this.onCcu && !this.own()) this.onCcu(v); else this._ccu(v); });
+        gpu.on('ccu', (v) => {
+            if (this.gpu !== gpu) return;
+            if (this.onCcu && !this.own()) { this.onCcu(v); return; }
+            if (this.onCcu && !this.sheet && this.onCcu(v) === true) return;
+            this._ccu(v);
+        });
         gpu.on('touch', (phase, x, y) => { if (this.gpu === gpu) this._touch(phase, x, y); });
         // the HMI was touched outside the tabs: shown again unless that left the screen
         gpu.on('closed', () => setTimeout(() => { if (this.gpu === gpu) this._syncVisible(); }, 700));
@@ -458,6 +463,9 @@ class Display {
             if (bar || this.sheet || tab || tgt) return;
         }
         const at = (this.tabs || []).find(inside);
+        if (!at && this.onTouch && this.own()) {
+            try { this.onTouch(phase, x, y); } catch (e) { this.log.error('touch', e); }
+        }
         if (!at && this.onTap && this.own() && phase === 3 && this.downAt && Math.abs(x - this.downAt.x) < 30 && Math.abs(y - this.downAt.y) < 30) {
             Promise.resolve().then(() => this.onTap(x, y)).catch((e) => this.log.error('tap', e));
         }

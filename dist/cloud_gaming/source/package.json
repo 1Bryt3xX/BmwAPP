@@ -1,0 +1,24 @@
+{
+  "name": "cloud_gaming",
+  "version": "2.0.0",
+  "description": "Browser Remoto Headless (AirConsole ufficiale, Cloud Gaming & Web) per BMW iDrive 7. Streaming MJPEG leggero da Android Termux (Hotspot / Tailscale) o PC con viewport 1600x520, touch proporzionale e controllo completo da rotore iDrive.",
+  "main": "javascript/app.js",
+  "private": false,
+  "author": "custom",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=8.7.0"
+  },
+  "oapAppSettings": {
+    "maxDiskUsage": 20971520,
+    "cpuLimit": 60,
+    "memoryThresholdKB": 196608,
+    "priority": "PRIO_LOW",
+    "visibility": "FOREGROUND",
+    "latencyClass": "FOREGROUND",
+    "loggingId": "OAA5",
+    "userLoginRequired": false,
+    "backgroundPriority": 200,
+    "someipManifest": "manifest.json"
+  }
+}

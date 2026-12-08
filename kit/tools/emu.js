@@ -69,7 +69,9 @@ const appTitles = () => listApps().reduce((o, id) => { try { o[id] = JSON.parse(
 let appId = args[0];
 if (!appId || listApps().indexOf(appId) < 0) { console.error('usage: node kit/tools/emu.js <app> [--port 8077] [--bg file.png] [--no-touch]\napps: ' + listApps().join(' ')); process.exit(2); }
 // (a short path: Unix socket paths are limited to ~104 bytes)
-const SOCK = '\\\\.\\pipe\\mgu-emu-' + process.pid;
+const SOCK = process.platform === 'win32'
+    ? '\\\\.\\pipe\\mgu-emu-' + process.pid
+    : path.join(os.tmpdir(), 'mgu-emu-' + process.pid + '.sock');
 const MAX_MSG = 24 << 20;                       // a bigger message ends the connection (PROTOCOL.md "Framing")
 const PAGE_BEHIND = 8 << 20, PAGE_GONE = 64 << 20;   // bytes queued to a page: frames wait for it / it is closed
 
@@ -618,7 +620,11 @@ function build() {
     App.waiting = null;
     setStatus('building');
     let outText = '';
-    const p = App.building = spawn('python', [path.join(ROOT, 'kit', 'tools', 'build.py'), id], { cwd: ROOT });
+    const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+    const buildArgs = [path.join(ROOT, 'kit', 'tools', 'build.py')];
+    if (!fs.existsSync(path.join(ROOT, 'oap-sdk', 'index.js'))) buildArgs.push('--preview-only');
+    buildArgs.push(id);
+    const p = App.building = spawn(pyBin, buildArgs, { cwd: ROOT });
     p.stdout.on('data', (d) => { outText += d; });
     p.stderr.on('data', (d) => { outText += d; });
     p.on('error', (e) => { outText += String(e); });

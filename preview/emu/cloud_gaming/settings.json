@@ -1,14 +1,18 @@
 {
+ "serverTarget": "auto",
+ "streamRes": "1200x390",
+ "streamFps": "15",
+ "streamQuality": "58",
  "parkedOnly": true,
+ "theme": "m_tricolour",
+ "layout": "full",
+ "renderer": "auto",
  "platform": "xbox",
  "resolution": "1920",
  "framerate": "60",
  "bitrate": "20",
  "controller": "auto",
  "audioSink": "bmw",
- "theme": "m_tricolour",
- "layout": "full",
- "renderer": "auto",
  "_themeV": 2,
- "demo": "auto"
+ "demo": "on"
 }

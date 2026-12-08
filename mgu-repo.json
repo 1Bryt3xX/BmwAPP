@@ -22,6 +22,7 @@
                                "output":  "dist/{id}@{version}.tgz",
                                "network":  [
                                                "doom",
+                                               "cloud_gaming",
                                                "dashcam_70mai",
                                                "airconsole"
                                            ],

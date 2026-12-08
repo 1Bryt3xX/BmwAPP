@@ -26,14 +26,53 @@ const rec = require('./record');
 // link): an older renderer still installed beside mgu-render never gets the apps
 const SOCKETS = process.env.MGU_RENDERD_SOCKET ? [process.env.MGU_RENDERD_SOCKET] : ['/run/mgu-renderd/renderd.sock', '/run/mgu-render/render.sock'];
 const SOCKET = SOCKETS[0];
-const isSocket = (p) => { try { return fs.statSync(p).isSocket(); } catch (e) { return false; } };
+const isSocket = (p) => {
+    if (typeof p === 'string' && p.indexOf('\\\\.\\pipe\\') === 0) return true;
+    try { return fs.statSync(p).isSocket(); } catch (e) { return false; }
+};
 const M = { HELLO: 1, PLACE: 2, SHOW: 3, ATLAS: 4, RAMP: 5, LAYER: 6, FRAME: 7, DROP_LAYER: 8, IMAGE: 9, GRAB: 10 };
 const E = { READY: 101, TICK: 102, ERROR: 103, STATS: 104, CCU: 105 };
 // touch (mgu-render, IterioDev's mgu-renderd): message 9 is CLAIM there; 105 and 106 come back as TOUCH and CLOSED
 const CLAIM = 9, TOUCH = 105, CLOSED = 106;
 // mgu-render/1 (mgu-store native/mgu-render/PROTOCOL.md)
-const X = { MODE: 0x4d520001, GRAB: 0x4d520002, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103 };
+const X = { MODE: 0x4d520001, GRAB: 0x4d520002, PIXMAP: 0x4d520003, PIXELS: 0x4d520004, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103 };
 const X_MODE_LAYER = 1;
+const PIX_RGBA_OPAQUE = 2;
+
+function nativeFrameWords(src) {
+    const out = new Uint32Array(src);
+    const f = new Float32Array(out.buffer);
+    const OP = rec.OP;
+    let i = 0;
+    const n = out.length;
+    while (i < n) {
+        const op = out[i++];
+        switch (op) {
+        case OP.CLEAR: case OP.ALPHA: i += 1; break;
+        case OP.RECT: i += 5; break;
+        case OP.GRAD: { const k = out[i + 4]; i += 5 + k * 2; break; }
+        case OP.CARD: { const k = out[i + 5]; i += 6 + k * 2; break; }
+        case OP.RRECT: case OP.LINE: i += 6; break;
+        case OP.RSTROKE: i += 7; break;
+        case OP.RAMPRECT: i += 8; break;
+        case OP.ARC: i += 11; break;
+        case OP.QUAD: i += 9; break;
+        case OP.TRIS: { const k = out[i]; i += 1 + k * 9; break; }
+        case OP.GLYPHS: { const k = out[i + 2]; i += 3 + k * 8; break; }
+        case OP.LAYER: case OP.XF: i += 3; break;
+        case OP.CLIP: i += 4; break;
+        case OP.NOCLIP: break;
+        case OP.IMAGE: {
+            const id = out[i], x = f[i + 2], y = f[i + 3], w = f[i + 4], h = f[i + 5];
+            f[i] = x; f[i + 1] = y; f[i + 2] = w; f[i + 3] = h; f[i + 4] = 0; out[i + 5] = id;
+            i += 6;
+            break;
+        }
+        default: return out;
+        }
+    }
+    return out;
+}
 
 function msg(type, payload) {
     const len = payload ? payload.length : 0;
@@ -58,7 +97,7 @@ class RenderClient extends EventEmitter {
         this.placement = null;
         this.visible = false;
         this.inbuf = Buffer.alloc(0);
-        this.sent = { atlas: new Set(), ramp: new Set(), layer: new Set(), image: new Map() };
+        this.sent = { atlas: new Set(), ramp: new Set(), layer: new Set(), image: new Map(), pixmap: new Map() };
         this.stats = null;
         this.waiting = false;        // a frame was sent, no tick back yet
         this.retry = null;
@@ -162,7 +201,7 @@ class RenderClient extends EventEmitter {
         if (this.sock) this.sock.destroy();
         if (this.fd !== null) { fs.closeSync(this.fd); this.fd = null; }
     }
-    _reset() { this.sent.atlas.clear(); this.sent.ramp.clear(); this.sent.layer.clear(); this.sent.image.clear(); this.waiting = false; }
+    _reset() { this.sent.atlas.clear(); this.sent.ramp.clear(); this.sent.layer.clear(); this.sent.image.clear(); this.sent.pixmap.clear(); this.waiting = false; }
     _write(b) {
         if (this.fd !== null) { fs.writeSync(this.fd, b); return true; }
         return this.sock && this.connected ? this.sock.write(b) : false;
@@ -298,11 +337,27 @@ class RenderClient extends EventEmitter {
     }
     /** upload a pixel image when this connection hasn't got its current version */
     _ensureImage(id) {
-        if (this.native) { if (!this.imgWarned) { this.imgWarned = true; this.log.warn('renderd: pixel images need the upstream dialect'); } return; }
         const im = rec.imageById.get(id);
         if (!im || !im.data) return;
         if (this.sent.image.get(id) === im.ver) return;
-        const n = im.w * im.h * 4, b = this._imageBuf(8 + 12 + n);
+        const n = im.w * im.h * 4;
+        if (this.native) {
+            const dimKey = im.w + 'x' + im.h;
+            if (this.sent.pixmap.get(id) !== dimKey) {
+                this._write(this._u32msg(X.PIXMAP, [id, im.w, im.h, PIX_RGBA_OPAQUE, 1]));
+                this.sent.pixmap.set(id, dimKey);
+            }
+            const b = this._imageBuf(8 + 24 + n);
+            b.writeUInt32LE(X.PIXELS, 0); b.writeUInt32LE(24 + n, 4);
+            b.writeUInt32LE(id, 8); b.writeUInt32LE(1, 12);
+            b.writeUInt32LE(0, 16); b.writeUInt32LE(0, 20);
+            b.writeUInt32LE(im.w, 24); b.writeUInt32LE(im.h, 28);
+            Buffer.from(im.data.buffer, im.data.byteOffset, n).copy(b, 32);
+            this._write(b);
+            this.sent.image.set(id, im.ver);
+            return;
+        }
+        const b = this._imageBuf(8 + 12 + n);
         b.writeUInt32LE(M.IMAGE, 0); b.writeUInt32LE(12 + n, 4);
         b.writeUInt32LE(id, 8); b.writeUInt32LE(im.w, 12); b.writeUInt32LE(im.h, 16);
         Buffer.from(im.data.buffer, im.data.byteOffset, n).copy(b, 20);
@@ -328,7 +383,8 @@ class RenderClient extends EventEmitter {
         if (!this.ready || !this.placement) return false;
         this._ensureRes(r);
         this.waiting = true;
-        return this._write(msg(M.FRAME, words(r.words())));
+        const w = (this.native && r.images && r.images.size) ? nativeFrameWords(r.words()) : r.words();
+        return this._write(msg(M.FRAME, words(w)));
     }
 }
 
