@@ -27,3 +27,4 @@ desktop.ini
 # Profilo temporaneo e cache browser del server host
 host-server/.browser-profile/
 .browser-profile/
+**/.browser-profile/
