@@ -23,3 +23,7 @@ desktop.ini
 # Cartelle locali degli editor
 .vscode/
 .idea/
+
+# Profilo temporaneo e cache browser del server host
+host-server/.browser-profile/
+.browser-profile/
