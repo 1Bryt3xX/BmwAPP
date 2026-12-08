@@ -1,2 +1,25 @@
-
+# Output locali di build e anteprime
 dist/
+preview/
+previews/
+*.tgz
+
+# SDK estratto dall'auto (non caricare su GitHub)
+oap-sdk/
+
+# Dipendenze e cache Node.js / Python
+node_modules/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Log e file temporanei di sistema
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Cartelle locali degli editor
+.vscode/
+.idea/
