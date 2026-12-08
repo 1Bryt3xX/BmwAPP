@@ -1,0 +1,14 @@
+{
+ "parkedOnly": true,
+ "platform": "xbox",
+ "resolution": "1920",
+ "framerate": "60",
+ "bitrate": "20",
+ "controller": "auto",
+ "audioSink": "bmw",
+ "theme": "m_tricolour",
+ "layout": "full",
+ "renderer": "auto",
+ "_themeV": 2,
+ "demo": "auto"
+}

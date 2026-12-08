@@ -1,0 +1,24 @@
+{
+  "name": "airconsole",
+  "version": "2.0.0",
+  "description": "AirConsole In-Car Gaming a schermo intero (1920x720) per BMW iDrive 7. Collega gli smartphone dei passeggeri tramite QR code: giochi come UNO e Quiz mostrano le carte/risposte private solo su ogni telefono mentre lo schermo BMW mostra il tavolo di gioco completo.",
+  "main": "javascript/app.js",
+  "private": false,
+  "author": "custom",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=8.7.0"
+  },
+  "oapAppSettings": {
+    "maxDiskUsage": 20971520,
+    "cpuLimit": 60,
+    "memoryThresholdKB": 196608,
+    "priority": "PRIO_LOW",
+    "visibility": "FOREGROUND",
+    "latencyClass": "FOREGROUND",
+    "loggingId": "OAA8",
+    "userLoginRequired": false,
+    "backgroundPriority": 200,
+    "someipManifest": "manifest.json"
+  }
+}

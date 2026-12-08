@@ -1,8 +1,8 @@
 {
   "id": "dashcam_70mai",
-  "title": "70mai DashCam",
-  "description": "70mai Dash Cam Live View & Video Player for BMW iDrive 7. Stream live RTSP feed, browse Emergency/Parking recordings, and review driving clips on the central display.",
-  "version": "1.0.0",
+  "title": "70mai A810",
+  "description": "Client reale 70mai A810 per BMW iDrive 7. Si collega via Wi-Fi (192.168.0.1) o USB Mass Storage, elenca i veri file MP4 sulla MicroSD e decodifica RTSP/MP4 in fullscreen con ffmpeg.",
+  "version": "2.0.0",
   "vendor": "custom",
   "loggingId": "OAA7",
   "iconGlyph": "dashcam_70mai",
@@ -19,66 +19,56 @@
     {
       "name": "MAIN",
       "kind": "canvas",
-      "title": "70mai DashCam",
+      "title": "70mai A810",
+      "chrome": false,
       "buttons": [
-        ["BTN_ACTION", "Play / Pause"],
-        ["BTN_PAGE", "Next Tab"],
-        ["BTN_PREV", "Prev Tab"],
-        ["BTN_SETTINGS", "Settings"]
+        ["BTN_PLAY", "Live / Play"],
+        ["BTN_VIEW", "Cambia Vista"],
+        ["BTN_NEXT", "Prossimo File"],
+        ["BTN_REFRESH", "Scansiona"],
+        ["BTN_SETTINGS", "Impostazioni"]
       ]
     }
   ],
   "settings": [
     {
       "key": "cameraIp",
-      "label": "70mai IP address",
+      "label": "Indirizzo IP 70mai A810",
       "type": "choice",
-      "default": "hotspot",
+      "default": "192.168.0.1",
       "options": [
-        ["hotspot", "70mai Wi-Fi Hotspot (192.168.0.1)"],
-        ["dhcp", "Local Wi-Fi Network / 4G Kit (DHCP)"],
-        ["custom", "Custom IP (192.168.1.99)"]
+        ["192.168.0.1", "Hotspot 70mai (192.168.0.1)"],
+        ["192.168.1.1", "Alternativo (192.168.1.1)"],
+        ["192.168.43.1", "Bridge / 4G Kit (192.168.43.1)"]
       ]
     },
     {
-      "key": "cameraModel",
-      "label": "Camera model",
+      "key": "rtspPath",
+      "label": "Percorso stream RTSP A810",
       "type": "choice",
-      "default": "a800s",
+      "default": "/livestream/12",
       "options": [
-        ["a800s", "70mai A800S / A810 (4K HDR Dual)"],
-        ["a500s", "70mai A500S Pro Plus (2.7K)"],
-        ["omni", "70mai Omni X200 (360° AI Guard)"],
-        ["m500", "70mai M500 (1944p eMMC)"],
-        ["generic", "Standard 70mai (RTSP Stream)"]
+        ["/livestream/12", "/livestream/12 (70mai standard)"],
+        ["/liveRTSP/av4", "/liveRTSP/av4 (preview)"],
+        ["/live", "/live (generico)"]
       ]
     },
     {
-      "key": "streamQuality",
-      "label": "Live stream bitrate",
+      "key": "videoRes",
+      "label": "Risoluzione decodifica MGU",
       "type": "choice",
-      "default": "high",
+      "default": "960x540",
       "options": [
-        ["high", "High (1080p 60 fps VA-API)"],
-        ["med", "Balanced (720p 30 fps)"],
-        ["low", "Low Bandwidth (Quick Connect)"]
+        ["960x540", "960 x 540 (Fluido 25-30 fps)"],
+        ["1280x720", "1280 x 720 (HD)"],
+        ["640x360", "640 x 360 (Bassa latenza)"]
       ]
     },
     {
       "key": "parkedOnly",
-      "label": "Review video only while parked",
+      "label": "Blocca video mentre guidi",
       "type": "bool",
-      "default": false
-    },
-    {
-      "key": "rearCamera",
-      "label": "Rear camera installed",
-      "type": "choice",
-      "default": "yes",
-      "options": [
-        ["yes", "Yes (Front + Rear RC06/RC12)"],
-        ["no", "No (Front Only)"]
-      ]
+      "default": true
     },
     {
       "key": "theme",
@@ -90,16 +80,6 @@
         ["m_red", "M Red"],
         ["ice", "Ice White"],
         ["amber", "Night Amber"]
-      ]
-    },
-    {
-      "key": "layout",
-      "label": "Screen layout",
-      "type": "choice",
-      "default": "full",
-      "options": [
-        ["full", "Full screen"],
-        ["standard", "Standard"]
       ]
     },
     {

@@ -1,0 +1,149 @@
+{
+ "id": "dashcam_70mai",
+ "title": "70mai A810",
+ "version": "2.0.0",
+ "screens": [
+  {
+   "name": "MAIN",
+   "kind": "canvas",
+   "title": "70mai A810",
+   "chrome": false,
+   "buttons": [
+    [
+     "BTN_PLAY",
+     "Live / Play"
+    ],
+    [
+     "BTN_VIEW",
+     "Cambia Vista"
+    ],
+    [
+     "BTN_NEXT",
+     "Prossimo File"
+    ],
+    [
+     "BTN_REFRESH",
+     "Scansiona"
+    ],
+    [
+     "BTN_SETTINGS",
+     "Impostazioni"
+    ]
+   ]
+  }
+ ],
+ "settings": [
+  {
+   "key": "cameraIp",
+   "label": "Indirizzo IP 70mai A810",
+   "type": "choice",
+   "default": "192.168.0.1",
+   "options": [
+    [
+     "192.168.0.1",
+     "Hotspot 70mai (192.168.0.1)"
+    ],
+    [
+     "192.168.1.1",
+     "Alternativo (192.168.1.1)"
+    ],
+    [
+     "192.168.43.1",
+     "Bridge / 4G Kit (192.168.43.1)"
+    ]
+   ]
+  },
+  {
+   "key": "rtspPath",
+   "label": "Percorso stream RTSP A810",
+   "type": "choice",
+   "default": "/livestream/12",
+   "options": [
+    [
+     "/livestream/12",
+     "/livestream/12 (70mai standard)"
+    ],
+    [
+     "/liveRTSP/av4",
+     "/liveRTSP/av4 (preview)"
+    ],
+    [
+     "/live",
+     "/live (generico)"
+    ]
+   ]
+  },
+  {
+   "key": "videoRes",
+   "label": "Risoluzione decodifica MGU",
+   "type": "choice",
+   "default": "960x540",
+   "options": [
+    [
+     "960x540",
+     "960 x 540 (Fluido 25-30 fps)"
+    ],
+    [
+     "1280x720",
+     "1280 x 720 (HD)"
+    ],
+    [
+     "640x360",
+     "640 x 360 (Bassa latenza)"
+    ]
+   ]
+  },
+  {
+   "key": "parkedOnly",
+   "label": "Blocca video mentre guidi",
+   "type": "bool",
+   "default": true
+  },
+  {
+   "key": "theme",
+   "label": "Colour theme",
+   "type": "choice",
+   "default": "m_tricolour",
+   "options": [
+    [
+     "m_tricolour",
+     "M Tricolour"
+    ],
+    [
+     "m_red",
+     "M Red"
+    ],
+    [
+     "ice",
+     "Ice White"
+    ],
+    [
+     "amber",
+     "Night Amber"
+    ]
+   ]
+  },
+  {
+   "key": "renderer",
+   "label": "Renderer",
+   "type": "choice",
+   "default": "auto",
+   "options": [
+    [
+     "auto",
+     "GPU 60 fps (default)"
+    ],
+    [
+     "software",
+     "Software"
+    ]
+   ]
+  }
+ ],
+ "config": null,
+ "startWidget": null,
+ "stateIds": {
+  "MAIN": 1,
+  "SETTINGS": 12
+ }
+}

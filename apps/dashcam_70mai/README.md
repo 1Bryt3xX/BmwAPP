@@ -1,76 +1,18 @@
-# 70mai DashCam (BMW iDrive 7 Integration)
+# 70mai A810 DashCam (BMW iDrive 7 — Client Reale v2.0)
 
-Applicazione nativa per **BMW iDrive 7 (MGU)** per visualizzare in tempo reale lo streaming e riprodurre i filmati registrati dalle dash cam **70mai** (A800S, A810, A500S Pro Plus, Omni X200, M500, ecc.) direttamente sullo schermo centrale widescreen della vettura.
-
----
-
-## 📹 Funzionalità Principali
-
-### 1. Visuale in Diretta (Live Stream RTSP a 60 fps)
-- **Streaming Live Fullscreen**:
-  - Visualizzazione in tempo reale di ciò che inquadra la telecamera frontale 4K HDR o la retrocamera posteriore (RC06/RC12).
-- **HUD Telemetrico Sovraimpresso**:
-  - Badge registrazione attivo (`● REC 00:45:12`).
-  - Velocità istantanea (km/h) sincronizzata con la centralina CAN BMW.
-  - Coordinate GPS (latitudine e longitudine) e timestamp orario.
-  - Tasto rapido per scattare foto istantanee.
+Client reale a **schermo intero (`chrome: false`)** per **BMW iDrive 7 (MGU)** dedicato alla **70mai A810**.
 
 ---
 
-### 2. Galleria Video (Urti, Parcheggio, Guida Continua)
-- **Catalogo Organizzato per Categorie**:
-  - 🚨 **Eventi & Urti**: video salvati e protetti automaticamente dal sensore accelerometrico G-Sensor.
-  - 🅿️ **Sorveglianza Parcheggio**: registrazioni a veicolo spento (rilevamento urti o time-lapse).
-  - 🎬 **Registrazioni di Guida**: loop continui di viaggio.
-  - 📷 **Istantanee Fotografiche**.
-- **Navigazione con Manopola iDrive**:
-  - Scorri i clip con la rotella iDrive e premi per avviare la riproduzione immediata.
-  - Scheda informativa per ogni filmato: data, ora, durata, risoluzione, peso in MB, velocità registrata e picco di accelerazione G-Sensor (es. 1.85 g).
+## ⚙️ Come Funziona Davvero (Zero Dati Finti)
 
----
+1. **Ricerca Reale su Wi-Fi e USB (`api_client.js`)**:
+   - Interroga la tua **70mai A810** all'indirizzo `http://192.168.0.1` (`/cgi-bin/getdevinfo.cgi`, `/sd/`, `/Normal/`, `/Event/`, `/Parking/`).
+   - Se colleghi la scheda MicroSD (o la cam in modalità memoria di massa) alla presa **USB dell'auto**, scansiona automaticamente `/media`, `/mnt`, `/tmp/mnt` elencando tutti i veri file `.MP4` trovati.
+   - Mostra lo stato reale di connessione (`CONNECTED_WIFI`, `CONNECTED_USB`, `AUTH_REQUIRED`, `DISCONNECTED`) senza simulare video finti.
 
-### 3. Video Player con Timeline Interattiva
-- **Player Integrato su Schermo Widescreen**:
-  - Play, pausa, avanzamento e riavvolgimento rapido (1x, 2x, 4x).
-  - Barra di avanzamento interattiva con scrubber temporale.
-  - **Grafico Telemetrico d'Impatto G-Sensor**: visualizza la curva dell'onda d'urto nel secondo esatto dell'incidente o della frenata brusca.
-  - Funzione **Salva su BMW MGU** per archiviare per sempre i video importanti nella memoria di bordo dell'auto prima che la MicroSD li sovrascriva.
-
----
-
-### 4. Diagnostica Wi-Fi & Stato MicroSD
-- **Monitor Scheda MicroSD**:
-  - Grafico circolare dello spazio utilizzato/libero (es. 98 GB su 128 GB) e stato di salute stimato della memoria.
-- **Connessione Wi-Fi**:
-  - Monitoraggio intensità segnale Wi-Fi (dBm), banda 5 GHz, indirizzo IP (`192.168.0.1`) e porte RTSP (554) / HTTP (80).
-- **Specifiche Hardware 70mai**:
-  - Sensore ottico Sony Starvis 2, tensione impianto e temperatura del supercondensatore.
-
----
-
-## ⚙️ Come Connettere la 70mai alla BMW
-
-1. **Accendi il Wi-Fi sulla Dash Cam 70mai**:
-   - Dallo schermo o tasto della dash cam, abilita l'hotspot Wi-Fi.
-2. **Connetti la BMW all'Hotspot della 70mai**:
-   - Dal display BMW: **Menu Vettura > Impostazioni > Connessioni > Wi-Fi** e connettiti alla rete `70mai_...` (password predefinita `12345678` o quella impostata da app).
-   - In alternativa, se hai il kit 4G cablato 70mai o un router 4G di bordo, assicurati che auto e dash cam siano sulla stessa rete locale.
-
----
-
-## 🚀 Installazione sulla Vettura (iDrive 7)
-
-Dalla cartella principale del progetto `idrive7-apps-main`:
-
-### 1. Test di anteprima (offline)
-```powershell
-python kit/tools/build.py --preview-only dashcam_70mai
-```
-
-### 2. Caricamento sull'unità MGU tramite cavo ENET
-```powershell
-.\deploy\push-to-car.ps1 -CarIp 192.168.143.1 dashcam_70mai
-```
-*(Sostituisci `192.168.143.1` con l'IP della tua centralina MGU se diverso).*
-
-Dopo il riavvio rapido dell'iDrive 7, troverai l'icona **70mai DashCam** nel menu applicazioni della tua BMW!
+2. **Decodifica Video Reale con `ffmpeg` (`video_player.js`)**:
+   - Avvia `ffmpeg` per decodificare il flusso live **RTSP** (`rtsp://192.168.0.1:554/livestream/12` o `/liveRTSP/av4`) oppure i file `.MP4` in fotogrammi RGBA inviati direttamente a `mgu-renderd` (`setImage`).
+   - **Nota tecnica importante sulla MGU**:
+     - Per decodificare lo stream H.264/H.265 e gli MP4 a bordo serve il binario **`ffmpeg`** (x86_64 glibc 2.27 / static build) presente nel sistema (`/usr/bin/ffmpeg` o `/var/opt/mgu-renderd/ffmpeg`). Se `ffmpeg` non è presente, la schermata *Diagnostica A810* te lo segnala chiaramente, mentre puoi comunque consultare l'archivio file.
+     - Sui firmware recenti della **70mai A810**, l'accesso Wi-Fi diretto potrebbe richiedere l'autorizzazione fisica sulla dash cam o i parametri di sessione dell'app ufficiale; in quel caso l'inserimento diretto della **MicroSD nell'adattatore USB** garantisce l'accesso immediato ai filmati `.MP4`.

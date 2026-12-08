@@ -1,0 +1,111 @@
+{
+ "id": "airconsole",
+ "title": "AirConsole",
+ "version": "2.0.0",
+ "screens": [
+  {
+   "name": "MAIN",
+   "kind": "canvas",
+   "title": "AirConsole",
+   "chrome": false,
+   "buttons": [
+    [
+     "BTN_ACTION",
+     "Gioca"
+    ],
+    [
+     "BTN_NEXT",
+     "Cambia Gioco"
+    ],
+    [
+     "BTN_BOT",
+     "Bot +1"
+    ],
+    [
+     "BTN_LOBBY",
+     "Cambia rete / Lobby"
+    ],
+    [
+     "BTN_SETTINGS",
+     "Impostazioni"
+    ]
+   ]
+  }
+ ],
+ "settings": [
+  {
+   "key": "parkedOnly",
+   "label": "Parked only (pauses while driving)",
+   "type": "bool",
+   "default": true
+  },
+  {
+   "key": "maxPlayers",
+   "label": "Max player slots",
+   "type": "choice",
+   "default": "4",
+   "options": [
+    [
+     "2",
+     "2 Players (1v1)"
+    ],
+    [
+     "4",
+     "4 Players (Party)"
+    ]
+   ]
+  },
+  {
+   "key": "aiOpponents",
+   "label": "CPU bots when solo",
+   "type": "bool",
+   "default": true
+  },
+  {
+   "key": "theme",
+   "label": "Colour theme",
+   "type": "choice",
+   "default": "m_tricolour",
+   "options": [
+    [
+     "m_tricolour",
+     "M Tricolour"
+    ],
+    [
+     "m_red",
+     "M Red"
+    ],
+    [
+     "ice",
+     "Ice White"
+    ],
+    [
+     "amber",
+     "Night Amber"
+    ]
+   ]
+  },
+  {
+   "key": "renderer",
+   "label": "Renderer",
+   "type": "choice",
+   "default": "auto",
+   "options": [
+    [
+     "auto",
+     "GPU 60 fps (default)"
+    ],
+    [
+     "software",
+     "Software"
+    ]
+   ]
+  }
+ ],
+ "config": null,
+ "startWidget": null,
+ "stateIds": {
+  "MAIN": 1,
+  "SETTINGS": 12
+ }
+}
