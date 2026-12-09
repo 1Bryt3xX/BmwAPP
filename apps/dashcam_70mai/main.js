@@ -51,7 +51,7 @@ mgu.run({
 
         /* ---------- Sottosistemi 70mai & Decoder ---------- */
         var api = new MaiA810Client(ctx, log);
-        var player = new VideoPlayer(log);
+        var player = new VideoPlayer(log, ctx.dataDir);
 
         var activeTab = 0;
         var filterIdx = 0;
@@ -155,6 +155,22 @@ mgu.run({
             var cur = settings.get('cameraIp') || 'auto';
             var idx = (IP_PRESETS.indexOf(cur) + 1) % IP_PRESETS.length;
             settings.set('cameraIp', IP_PRESETS[idx]);
+        }
+
+        function triggerDecoderInstall() {
+            if (player.installing) return;
+            actionNotice = 'Download decoder statico MGU avviato...';
+            render();
+            player.installDecoder(function (pct, msg) {
+                actionNotice = msg;
+                render();
+            }).then(function () {
+                actionNotice = 'Decoder MGU installato per sempre! Ora puoi collegarti alla 70mai.';
+                render();
+            }).catch(function (err) {
+                actionNotice = 'Errore download: ' + err.message;
+                render();
+            });
         }
 
         function saveCurrentClip() {
@@ -298,14 +314,24 @@ mgu.run({
             cv.text('Endpoint RTSP:', 48, 216, 17, t.dim, { font: 'bold' });
             cv.text(api.getLiveRtspUrl() + '  (' + api.portsInfo + ')', 230, 216, 17, t.accent2, { font: 'bold' });
 
-            var detailMsg = player.lastError || api.lastError || ('Trovati ' + api.clips.length + ' video sulla scheda SD/USB.');
+            var detailMsg = player.installMsg || player.lastError || api.lastError || ('Trovati ' + api.clips.length + ' video sulla scheda SD/USB.');
             cv.roundRect(48, 242, 892, 66, 12, withAlpha('#ffffff', 0.05));
-            cv.text(trimStr(detailMsg, 78), 66, 282, 17, player.state === 'ERROR' ? t.crit : t.text);
+            cv.text(trimStr(detailMsg, 78), 66, 282, 17, player.state === 'ERROR' ? t.crit : (player.installing ? '#2fd27a' : t.text));
 
-            drawInteractiveBtn(cv, t, 48, 332, 434, 62, 'AVVIA LIVE RTSP', 'btn_start_live', toggleLiveOrStop, {
-                primary: true,
-                color: '#2a8cff'
-            });
+            if (player.needsDecoderInstall() || player.installing) {
+                var dlLabel = player.installing
+                    ? ('SCARICAMENTO DECODER: ' + player.installProgress + '%...')
+                    : 'INSTALLA DECODER MGU (1 VOLTA)';
+                drawInteractiveBtn(cv, t, 48, 332, 434, 62, dlLabel, 'btn_dl_dec', triggerDecoderInstall, {
+                    primary: true,
+                    color: '#2fd27a'
+                });
+            } else {
+                drawInteractiveBtn(cv, t, 48, 332, 434, 62, 'AVVIA LIVE RTSP', 'btn_start_live', toggleLiveOrStop, {
+                    primary: true,
+                    color: '#2a8cff'
+                });
+            }
             drawInteractiveBtn(cv, t, 506, 332, 434, 62, 'SCANSIONA WI-FI STORE / USB', 'btn_rescan', triggerScan, {
                 active: api.status === 'PROBING'
             });
@@ -439,7 +465,10 @@ mgu.run({
 
             drawInteractiveBtn(cv, t, 52, 434, 340, 52, 'SCANSIONA UPLINK ORA', 'diag_scan', triggerScan, { primary: true });
             drawInteractiveBtn(cv, t, 412, 434, 360, 52, 'MODALITA IP: ' + (settings.get('cameraIp') || 'auto').toUpperCase(), 'diag_ip', cycleCameraIp);
-            drawInteractiveBtn(cv, t, 792, 434, 380, 52, 'CANALE RTSP (' + api.rtspPath + ')', 'diag_rtsp', cycleRtspPreset);
+            drawInteractiveBtn(cv, t, 792, 434, 360, 52, 'CANALE RTSP (' + api.rtspPath + ')', 'diag_rtsp', cycleRtspPreset);
+            drawInteractiveBtn(cv, t, 1172, 434, 376, 52, player.installing ? ('DOWNLOAD ' + player.installProgress + '%') : 'INSTALLA DECODER MGU', 'diag_dec', triggerDecoderInstall, {
+                active: !player.needsDecoderInstall()
+            });
         }
 
         function drawParkedLock(cv, t) {
