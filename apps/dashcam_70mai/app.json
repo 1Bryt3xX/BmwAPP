@@ -1,8 +1,8 @@
 {
   "id": "dashcam_70mai",
   "title": "70mai A810",
-  "description": "Client reale 70mai A810 per BMW iDrive 7. Si collega via Wi-Fi (192.168.0.1) o USB Mass Storage, elenca i veri file MP4 sulla MicroSD e decodifica RTSP/MP4 in fullscreen con ffmpeg.",
-  "version": "2.0.0",
+  "description": "Client nativo 70mai A810 per BMW iDrive 7 (mgu-render/1). Connessione Wi-Fi (192.168.0.1) e USB Mass Storage, controllo completo Touch + Rotella iDrive, archivio MP4 reale e player RTSP/MP4 con proporzioni 16:9 o Wide.",
+  "version": "2.1.0",
   "vendor": "custom",
   "loggingId": "OAA7",
   "iconGlyph": "dashcam_70mai",
@@ -20,13 +20,11 @@
       "name": "MAIN",
       "kind": "canvas",
       "title": "70mai A810",
-      "chrome": false,
       "buttons": [
-        ["BTN_PLAY", "Live / Play"],
-        ["BTN_VIEW", "Cambia Vista"],
-        ["BTN_NEXT", "Prossimo File"],
-        ["BTN_REFRESH", "Scansiona"],
-        ["BTN_SETTINGS", "Impostazioni"]
+        ["BTN_PLAY", "Live / Stop"],
+        ["BTN_SCAN", "Scansiona"],
+        ["BTN_ASPECT", "Formato 16:9"],
+        ["BTN_SETTINGS", "Settings"]
       ]
     }
   ],
@@ -48,9 +46,19 @@
       "type": "choice",
       "default": "/livestream/12",
       "options": [
-        ["/livestream/12", "/livestream/12 (70mai standard)"],
-        ["/liveRTSP/av4", "/liveRTSP/av4 (preview)"],
+        ["/livestream/12", "/livestream/12 (70mai principale)"],
+        ["/liveRTSP/av4", "/liveRTSP/av4 (preview fluida)"],
         ["/live", "/live (generico)"]
+      ]
+    },
+    {
+      "key": "aspectMode",
+      "label": "Proporzioni video",
+      "type": "choice",
+      "default": "16:9",
+      "options": [
+        ["16:9", "16:9 Originale (non deformato)"],
+        ["wide", "Panoramico Schermo Intero"]
       ]
     },
     {
@@ -59,14 +67,14 @@
       "type": "choice",
       "default": "960x540",
       "options": [
-        ["960x540", "960 x 540 (Fluido 25-30 fps)"],
+        ["960x540", "960 x 540 (Fluido 25 fps)"],
         ["1280x720", "1280 x 720 (HD)"],
         ["640x360", "640 x 360 (Bassa latenza)"]
       ]
     },
     {
       "key": "parkedOnly",
-      "label": "Blocca video mentre guidi",
+      "label": "Blocca video in movimento",
       "type": "bool",
       "default": true
     },
@@ -80,6 +88,16 @@
         ["m_red", "M Red"],
         ["ice", "Ice White"],
         ["amber", "Night Amber"]
+      ]
+    },
+    {
+      "key": "layout",
+      "label": "Screen layout",
+      "type": "choice",
+      "default": "full",
+      "options": [
+        ["full", "Full screen"],
+        ["standard", "Standard"]
       ]
     },
     {
