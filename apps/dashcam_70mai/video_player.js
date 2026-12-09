@@ -1,16 +1,23 @@
 'use strict';
 /**
- * video_player.js - Decoder Video Reale RTSP / MP4 via ffmpeg -> Buffer RGBA (Node 8 stretto).
+ * video_player.js - Decoder Video Reale RTSP / MP4 per BMW MGU (Node 8 stretto).
  *
- * Prealloca un singolo buffer RGBA per dimensione evitando pressione sul Garbage Collector di Node 8.
+ * Strategia di decodifica su centralina BMW iDrive 7 (Linux x86_64 senza /lib64):
+ *   1. Usa prioritariamente il binario statico integrato `./ffmpeg-linux-x64`
+ *      (scaricato e verificato via SHA-256 durante la build MGU Store, zero dipendenze glibc/.so).
+ *   2. Cerca eventuali binari di sistema (`/usr/bin/ffmpeg`, ecc.) o `ffmpeg.exe` se in test su PC Windows.
+ *   3. Fallback automatico su `/usr/bin/gst-launch-1.0` (GStreamer nativo Linux automotive) se presente.
  */
 
 var fs = require('fs');
+var path = require('path');
 var childProc = require('child_process');
 var spawn = childProc.spawn;
 var spawnSync = childProc.spawnSync;
 
-var FFMPEG_CANDIDATES = [
+var BUNDLED_LINUX_FFMPEG = path.join(__dirname, 'ffmpeg-linux-x64');
+
+var SYSTEM_FFMPEG_CANDIDATES = [
     '/usr/bin/ffmpeg',
     '/usr/local/bin/ffmpeg',
     '/var/opt/mgu-store/bin/ffmpeg',
@@ -19,32 +26,93 @@ var FFMPEG_CANDIDATES = [
     '/opt/bin/ffmpeg'
 ];
 
-function findFfmpeg() {
-    for (var i = 0; i < FFMPEG_CANDIDATES.length; i++) {
-        var p = FFMPEG_CANDIDATES[i];
-        try {
-            if (fs.existsSync(p)) return p;
-        } catch (e) {}
+var GST_CANDIDATES = [
+    '/usr/bin/gst-launch-1.0',
+    '/usr/local/bin/gst-launch-1.0'
+];
+
+function detectDecoder() {
+    var hasBundledLinux = false;
+    try {
+        hasBundledLinux = fs.existsSync(BUNDLED_LINUX_FFMPEG);
+    } catch (e) {}
+
+    // 1. Su Linux (la vera centralina BMW MGU x86_64!), usa subito il binario statico integrato
+    if (process.platform === 'linux' && hasBundledLinux) {
+        try { fs.chmodSync(BUNDLED_LINUX_FFMPEG, 493); } catch (e2) {} // 0o755 = 493
+        return {
+            kind: 'ffmpeg',
+            bin: BUNDLED_LINUX_FFMPEG,
+            readyOnMgu: true,
+            label: 'Integrato nell\'app (ffmpeg-linux-x64 statico)'
+        };
     }
+
+    // 2. Cerca ffmpeg di sistema (Linux o Windows PC con ffmpeg nel PATH)
+    for (var i = 0; i < SYSTEM_FFMPEG_CANDIDATES.length; i++) {
+        var p = SYSTEM_FFMPEG_CANDIDATES[i];
+        try {
+            if (fs.existsSync(p)) {
+                return { kind: 'ffmpeg', bin: p, readyOnMgu: true, label: 'Sistema (' + p + ')' };
+            }
+        } catch (e3) {}
+    }
+
     try {
         var cmd = process.platform === 'win32' ? 'where' : 'which';
         var r = spawnSync(cmd, ['ffmpeg'], { encoding: 'utf8', timeout: 1000 });
         if (r && r.status === 0 && r.stdout) {
             var lines = r.stdout.split(/\r?\n/);
             for (var j = 0; j < lines.length; j++) {
-                if (lines[j].trim()) return lines[j].trim();
+                if (lines[j].trim()) {
+                    var found = lines[j].trim();
+                    return { kind: 'ffmpeg', bin: found, readyOnMgu: true, label: 'Host (' + path.basename(found) + ')' };
+                }
             }
         }
-    } catch (e2) {}
-    return null;
+    } catch (e4) {}
+
+    // 3. Fallback GStreamer su Linux MGU se presente
+    if (process.platform === 'linux') {
+        for (var g = 0; g < GST_CANDIDATES.length; g++) {
+            try {
+                if (fs.existsSync(GST_CANDIDATES[g])) {
+                    return {
+                        kind: 'gstreamer',
+                        bin: GST_CANDIDATES[g],
+                        readyOnMgu: true,
+                        label: 'GStreamer MGU (' + GST_CANDIDATES[g] + ')'
+                    };
+                }
+            } catch (e5) {}
+        }
+    }
+
+    // 4. Se siamo su emulatore PC Windows senza ffmpeg.exe, ma il binario Linux per l'auto e' pronto!
+    if (process.platform !== 'linux' && hasBundledLinux) {
+        return {
+            kind: 'none_pc',
+            bin: null,
+            readyOnMgu: true,
+            label: 'PRONTO PER BMW MGU (ffmpeg-linux-x64 incluso nel pacchetto!)'
+        };
+    }
+
+    return {
+        kind: 'none',
+        bin: null,
+        readyOnMgu: false,
+        label: 'Assente (verra\' scaricato da MGU Store durante la build)'
+    };
 }
 
 function VideoPlayer(log) {
     this.log = log;
-    this.ffmpegPath = findFfmpeg();
+    this.decoder = detectDecoder();
+    this.ffmpegPath = this.decoder.bin || (this.decoder.readyOnMgu ? 'ffmpeg-linux-x64 (MGU)' : null);
     this.proc = null;
     this.state = 'STOPPED'; // 'STOPPED' | 'STARTING' | 'PLAYING' | 'ERROR'
-    this.lastError = this.ffmpegPath ? null : 'Decoder ffmpeg non rilevato sulla MGU.';
+    this.lastError = null;
     this.sourceUrl = null;
     this.sourceLabel = null;
     this.isLive = false;
@@ -60,6 +128,12 @@ function VideoPlayer(log) {
     this.onFrame = null;
 }
 
+VideoPlayer.prototype.getDecoderSummary = function () {
+    this.decoder = detectDecoder();
+    this.ffmpegPath = this.decoder.bin || (this.decoder.readyOnMgu ? 'ffmpeg-linux-x64 (MGU)' : null);
+    return this.decoder.label;
+};
+
 VideoPlayer.prototype.setResolution = function (resStr) {
     var parts = String(resStr || '960x540').split('x');
     var nw = parseInt(parts[0], 10);
@@ -71,20 +145,82 @@ VideoPlayer.prototype.setResolution = function (resStr) {
     }
 };
 
-VideoPlayer.prototype.play = function (sourceUrl, isLive, label) {
+VideoPlayer.prototype._buildSpawnArgs = function (dec, sourceUrl, isLive) {
+    if (dec.kind === 'gstreamer') {
+        if (isLive) {
+            return [
+                '-q',
+                'rtspsrc', 'location=' + sourceUrl, 'protocols=tcp', 'latency=100',
+                '!', 'decodebin',
+                '!', 'videoconvert',
+                '!', 'videoscale',
+                '!', 'video/x-raw,format=RGBA,width=' + this.w + ',height=' + this.h,
+                '!', 'fdsink', 'fd=1'
+            ];
+        }
+        var srcElem = sourceUrl.indexOf('http') === 0
+            ? ['souphttpsrc', 'location=' + sourceUrl]
+            : ['filesrc', 'location=' + sourceUrl];
+        return ['-q'].concat(srcElem, [
+            '!', 'decodebin',
+            '!', 'videoconvert',
+            '!', 'videoscale',
+            '!', 'video/x-raw,format=RGBA,width=' + this.w + ',height=' + this.h,
+            '!', 'fdsink', 'fd=1'
+        ]);
+    }
+
+    // Default: ffmpeg statico
+    if (isLive) {
+        return [
+            '-rtsp_transport', 'tcp',
+            '-fflags', 'nobuffer',
+            '-flags', 'low_delay',
+            '-stimeout', '4000000',
+            '-i', sourceUrl,
+            '-an',
+            '-vf', 'scale=' + this.w + ':' + this.h,
+            '-f', 'rawvideo',
+            '-pix_fmt', 'rgba',
+            '-r', '25',
+            'pipe:1'
+        ];
+    }
+    return [
+        '-re',
+        '-i', sourceUrl,
+        '-an',
+        '-vf', 'scale=' + this.w + ':' + this.h,
+        '-f', 'rawvideo',
+        '-pix_fmt', 'rgba',
+        '-r', '25',
+        'pipe:1'
+    ];
+};
+
+VideoPlayer.prototype.play = function (sourceUrl, isLive, label, forceDecoder) {
     var self = this;
     self.stop();
-    self.ffmpegPath = self.ffmpegPath || findFfmpeg();
+    self.decoder = forceDecoder || detectDecoder();
+    self.ffmpegPath = self.decoder.bin || (self.decoder.readyOnMgu ? 'ffmpeg-linux-x64 (MGU)' : null);
     self.sourceUrl = sourceUrl;
     self.sourceLabel = label || sourceUrl;
     self.isLive = !!isLive;
     self.framesDecoded = 0;
 
-    if (!self.ffmpegPath) {
+    if (!self.decoder.bin) {
         self.state = 'ERROR';
-        self.lastError = 'Binario ffmpeg mancante sulla MGU: installa ffmpeg x86_64 per decodificare H.264/H.265.';
+        if (self.decoder.kind === 'none_pc') {
+            self.lastError = 'Sei su emulatore PC Windows senza ffmpeg.exe: in auto usera\' automaticamente ffmpeg-linux-x64 gia\' incluso!';
+        } else {
+            self.lastError = 'Decoder video non presente: reinstalla/aggiorna l\'app da MGU Store con Internet attivo.';
+        }
         if (self.log) self.log.warn(self.lastError);
         return false;
+    }
+
+    if (self.decoder.bin === BUNDLED_LINUX_FFMPEG) {
+        try { fs.chmodSync(BUNDLED_LINUX_FFMPEG, 493); } catch (e0) {}
     }
 
     self.state = 'STARTING';
@@ -96,42 +232,17 @@ VideoPlayer.prototype.play = function (sourceUrl, isLive, label) {
         self.frameBuf = new Uint8Array(frameBytes);
     }
 
-    var args = isLive
-        ? [
-            '-rtsp_transport', 'tcp',
-            '-fflags', 'nobuffer',
-            '-flags', 'low_delay',
-            '-stimeout', '4000000',
-            '-i', sourceUrl,
-            '-an',
-            '-vf', 'scale=' + self.w + ':' + self.h,
-            '-f', 'rawvideo',
-            '-pix_fmt', 'rgba',
-            '-r', '25',
-            'pipe:1'
-        ]
-        : [
-            '-re',
-            '-i', sourceUrl,
-            '-an',
-            '-vf', 'scale=' + self.w + ':' + self.h,
-            '-f', 'rawvideo',
-            '-pix_fmt', 'rgba',
-            '-r', '25',
-            'pipe:1'
-        ];
-
+    var args = self._buildSpawnArgs(self.decoder, sourceUrl, isLive);
     var carry = Buffer.alloc(0);
 
     try {
-        var proc = spawn(self.ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        var proc = spawn(self.decoder.bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
         self.proc = proc;
 
         proc.stdout.on('data', function (chunk) {
             if (self.proc !== proc) return;
             carry = carry.length ? Buffer.concat([carry, chunk]) : chunk;
             while (carry.length >= frameBytes) {
-                // Copia nel buffer RGBA fisso preallocato (zero crescita heap su Node 8)
                 carry.copy(Buffer.from(self.frameBuf.buffer), 0, 0, frameBytes);
                 carry = carry.slice(frameBytes);
 
@@ -155,9 +266,18 @@ VideoPlayer.prototype.play = function (sourceUrl, isLive, label) {
 
         proc.on('error', function (err) {
             if (self.proc !== proc) return;
-            self.state = 'ERROR';
-            self.lastError = err.message;
             self.proc = null;
+            if (err && err.code === 'EACCES' && self.decoder.kind === 'ffmpeg') {
+                for (var gi = 0; gi < GST_CANDIDATES.length; gi++) {
+                    if (fs.existsSync(GST_CANDIDATES[gi])) {
+                        var gstDec = { kind: 'gstreamer', bin: GST_CANDIDATES[gi], readyOnMgu: true, label: 'GStreamer MGU' };
+                        self.play(sourceUrl, isLive, label, gstDec);
+                        return;
+                    }
+                }
+            }
+            self.state = 'ERROR';
+            self.lastError = 'Errore decoder (' + err.code + '): ' + err.message;
         });
 
         proc.on('close', function (code) {
@@ -166,13 +286,13 @@ VideoPlayer.prototype.play = function (sourceUrl, isLive, label) {
             if (code !== 0 && self.framesDecoded === 0) {
                 self.state = 'ERROR';
                 var lines = errTail.trim().split(/\r?\n/);
-                self.lastError = lines[lines.length - 1] || ('Errore stream (codice ' + code + ')');
+                self.lastError = lines[lines.length - 1] || ('Stream terminato (codice ' + code + ')');
             } else {
                 self.state = 'STOPPED';
             }
         });
 
-        if (self.log) self.log.info('70mai ffmpeg started: ' + sourceUrl);
+        if (self.log) self.log.info('70mai decoder started (' + self.decoder.bin + '): ' + sourceUrl);
         return true;
     } catch (e) {
         self.state = 'ERROR';

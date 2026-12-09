@@ -146,11 +146,20 @@ def fetch_assets(adir, assets):
         data = urllib.request.urlopen(a['url'], timeout=300).read()
         if a.get('zipSha256') and sha(data) != a['zipSha256']:
             sys.exit('%s: download does not match its SHA-256' % a['url'])
+        if a.get('gzSha256') and sha(data) != a['gzSha256']:
+            sys.exit('%s: download does not match its SHA-256' % a['url'])
         if a.get('zipMember'):
             data = zipfile.ZipFile(io.BytesIO(data)).read(a['zipMember'])
+        if a.get('gunzip'):
+            data = gzip.decompress(data)
         if sha(data) != a['sha256']:
             sys.exit('%s: file does not match its SHA-256' % a['file'])
         open(dst, 'wb').write(data)
+        if a.get('executable'):
+            try:
+                os.chmod(dst, 0o755)
+            except OSError:
+                pass
 
 
 def build_ui(spec, language='en'):
@@ -455,9 +464,15 @@ def build(app_id, language='en', preview_only=False):
     for f in os.listdir(adir):
         if f.endswith('.js'):
             shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', 'app.js' if f == 'main.js' else f))
-        elif f.endswith(('.wasm', '.wad')) or f in ('LICENSE', 'NOTICE'):
-            # files the app reads as they are (doom: the game as WebAssembly, its data, its licences)
-            shutil.copy(os.path.join(adir, f), os.path.join(src, 'javascript', f))
+        elif f.endswith(('.wasm', '.wad')) or f in ('LICENSE', 'NOTICE', 'ffmpeg-linux-x64'):
+            # files the app reads/executes as they are (doom: wasm/wad; dashcam: static Linux x86_64 ffmpeg)
+            dst_file = os.path.join(src, 'javascript', f)
+            shutil.copy(os.path.join(adir, f), dst_file)
+            if f == 'ffmpeg-linux-x64':
+                try:
+                    os.chmod(dst_file, 0o755)
+                except OSError:
+                    pass
         elif os.path.isdir(os.path.join(adir, f)):
             # data folders go along as one compressed file, read with kit/runtime/pack.js
             # (e.g. dtc_scanner/dtc_db, the fault text database -> dtc_db.pack)
@@ -594,15 +609,20 @@ def build(app_id, language='en', preview_only=False):
     json.dump(meta, open(os.path.join(stage, 'meta.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
 
     # --- archives ---
+    def _tar_perm(ti):
+        if ti.name.endswith('/ffmpeg-linux-x64'):
+            ti.mode = 0o755
+        return ti
+
     os.makedirs(DIST, exist_ok=True)
     bundle = os.path.join(DIST, f'{app_id}@{ver}.mgu')
     with gz_header_free(bundle) as gz, tarfile.open(fileobj=gz, mode='w') as tf:
         for n in ('meta.json', 'source', 'rhmiData', 'rhmiDataStartWidget', 'oapgen'):
             if os.path.exists(os.path.join(stage, n)):
-                tf.add(os.path.join(stage, n), arcname=n)
+                tf.add(os.path.join(stage, n), arcname=n, filter=_tar_perm)
     npm = os.path.join(DIST, f'{app_id}@{ver}.tgz')
     with gz_header_free(npm) as gz, tarfile.open(fileobj=gz, mode='w') as tf:
-        tf.add(src, arcname='package')
+        tf.add(src, arcname='package', filter=_tar_perm)
     print(f'{app_id} {ver}: {os.path.relpath(bundle, ROOT)} ({os.path.getsize(bundle) // 1024} KiB), '
           f'{len(uidesc["containers"])} screens, states {state_ids}')
 

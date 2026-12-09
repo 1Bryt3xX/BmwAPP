@@ -31,3 +31,7 @@ host-server/.browser-profile/
 host-server/
 **/.browser-profile/
 kit/localization/diagnostic-full.*.json
+
+# Binario ffmpeg statico Linux x86_64 scaricato automaticamente da build.py sull'auto
+**/ffmpeg-linux-x64
+apps/dashcam_70mai/ffmpeg-linux-x64

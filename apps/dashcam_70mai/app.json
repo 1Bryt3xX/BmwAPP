@@ -1,12 +1,24 @@
 {
   "id": "dashcam_70mai",
   "title": "70mai A810",
-  "description": "Client nativo 70mai A810 per BMW iDrive 7 collegato direttamente tramite il Wi-Fi di MGU Store (mgu-uplink + mguInternet) o USB. Rilevamento automatico gateway dashcam, Touch + Rotella iDrive e player RTSP/MP4.",
-  "version": "2.2.0",
+  "description": "Client nativo 70mai A810 per BMW iDrive 7 collegato direttamente tramite il Wi-Fi di MGU Store (mgu-uplink + mguInternet) o USB. Include automaticamente il decoder video statico Linux x86_64 (ffmpeg-linux-x64).",
+  "version": "2.3.0",
   "vendor": "custom",
   "loggingId": "OAA7",
   "mguInternet": true,
+  "maxDiskUsage": 209715200,
+  "memoryKB": 262144,
   "iconGlyph": "dashcam_70mai",
+  "assets": [
+    {
+      "file": "ffmpeg-linux-x64",
+      "url": "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-x64.gz",
+      "gzSha256": "17c1ae10b52ac499180679fe6ba77e17642390c4eedb0f1e3b0ac045da55128f",
+      "sha256": "ed652b2f32e0851d1946894fb8333f5b677c1b2ce6b9d187910a67f8b99da028",
+      "gunzip": true,
+      "executable": true
+    }
+  ],
   "signals": {
     "de.bmw.infotainment.vehicle.Vehicle2": {
       "statusCarSpeed2": "rs"

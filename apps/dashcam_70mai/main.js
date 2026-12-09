@@ -427,7 +427,7 @@ mgu.run({
                 ['GATEWAY / IP TARGET', 'Modalita\': ' + (settings.get('cameraIp') || 'auto').toUpperCase() + '  ->  IP attivo: ' + api.ip],
                 ['ENDPOINT RTSP', api.getLiveRtspUrl()],
                 ['RISPOSTA HTTP 70MAI', trimStr(api.devInfo || api.lastError || 'Nessuna risposta HTTP', 68)],
-                ['DECODER VIDEO MGU', player.ffmpegPath ? ('Attivo: ' + player.ffmpegPath + ' (' + player.w + 'x' + player.h + ')') : 'NON TROVATO (/usr/bin/ffmpeg assente)']
+                ['DECODER VIDEO MGU', trimStr(player.getDecoderSummary() + ' (' + player.w + 'x' + player.h + ')', 68)]
             ];
 
             for (var i = 0; i < rows.length; i++) {
