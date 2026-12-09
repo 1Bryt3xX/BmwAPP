@@ -1,13 +1,11 @@
 'use strict';
 /**
- * apps/dashcam_70mai/main.js - Client Nativo 70mai A810 per BMW iDrive 7 (v2.1.0, Node 8 stretto).
+ * apps/dashcam_70mai/main.js - Client Nativo 70mai A810 tramite Wi-Fi di MGU Store (v2.2.0, Node 8 stretto).
  *
- * Correzioni architetturali per vettura reale (mgu-render/1 + mgu-inputgate):
- *   1. Coordinate logiche native 1600x520 con G.frame() (elimina il doppio scaling/zoom 1920x720 * 1.164).
- *   2. Protocollo mgu-render/1 attivo (niente "chrome": false): nasconde stabilmente la barra nativa
- *      HMI sotto il renderer e reclama l'intero schermo touch, eliminando la scomparsa dell'overlay
- *      e i tasti HMI che spuntavano sotto al tocco.
- *   3. Controllo 100% Touch + Rotella iDrive tramite G.frame(), ctx.onTab(), cv.target() e ctx.onScroll().
+ * Come comunica con la dashcam in auto:
+ *   - Sfrutta direttamente la connessione Wi-Fi gestita da MGU Store ("mgu-uplink" + "mguInternet": true).
+ *   - Basta connettere MGU Store (Impostazioni -> Wi-Fi dentro MGU Store) all'hotspot Wi-Fi della 70mai A810!
+ *   - Rileva automaticamente il gateway assegnato a MGU Store (es. 192.168.0.1 o 192.72.1.1) oppure legge da USB.
  */
 
 var mgu = require('./kit/mgu');
@@ -31,7 +29,7 @@ var FILTERS = [
     { id: 'parking', label: 'Parcheggio' }
 ];
 var RTSP_PRESETS = ['/livestream/12', '/liveRTSP/av4', '/live'];
-var IP_PRESETS = ['192.168.0.1', '192.168.1.1', '192.168.43.1'];
+var IP_PRESETS = ['auto', '192.168.0.1', '192.72.1.1', '192.168.1.1', '192.168.43.1'];
 
 function trimStr(s, maxLen) {
     var str = String(s || '');
@@ -64,7 +62,7 @@ mgu.run({
 
         function syncSettings() {
             api.setConfig(
-                settings.get('cameraIp') || '192.168.0.1',
+                settings.get('cameraIp') || 'auto',
                 settings.get('rtspPath') || '/livestream/12'
             );
             player.setResolution(settings.get('videoRes') || '960x540');
@@ -143,7 +141,7 @@ mgu.run({
         }
 
         function cycleRtspPreset() {
-            var cur = settings.get('rtspPath') || '/livestream/12';
+            var cur = api.rtspPath || settings.get('rtspPath') || '/livestream/12';
             var idx = (RTSP_PRESETS.indexOf(cur) + 1) % RTSP_PRESETS.length;
             settings.set('rtspPath', RTSP_PRESETS[idx]);
             if (player.state === 'PLAYING' && player.isLive) {
@@ -154,7 +152,7 @@ mgu.run({
         }
 
         function cycleCameraIp() {
-            var cur = settings.get('cameraIp') || '192.168.0.1';
+            var cur = settings.get('cameraIp') || 'auto';
             var idx = (IP_PRESETS.indexOf(cur) + 1) % IP_PRESETS.length;
             settings.set('cameraIp', IP_PRESETS[idx]);
         }
@@ -207,7 +205,6 @@ mgu.run({
         ui.onClick('BTN_SCAN', function () { triggerScan(); });
         ui.onClick('BTN_ASPECT', function () { toggleAspectMode(); });
 
-        // Avvia prima scansione automatica all'apertura
         triggerScan();
 
         /* ---------- Helper Bottone Interattivo (Touch + Rotella iDrive) ---------- */
@@ -228,15 +225,15 @@ mgu.run({
 
         function statusBadge(t) {
             if (player.state === 'PLAYING') return { text: (player.isLive ? 'LIVE ' : 'VIDEO ') + player.fps + ' FPS', color: '#2fd27a' };
-            if (api.status === 'CONNECTED_WIFI') return { text: 'WIFI A810 OK', color: '#2fd27a' };
+            if (api.status === 'CONNECTED_WIFI') return { text: 'UPLINK A810 OK', color: '#2fd27a' };
             if (api.status === 'CONNECTED_USB') return { text: 'USB SD OK', color: '#2a8cff' };
             if (api.status === 'AUTH_REQUIRED') return { text: 'CONFERMA SU CAM', color: '#f5a623' };
             if (api.status === 'PROBING') return { text: 'SCANSIONE...', color: '#2a8cff' };
-            return { text: 'NON CONNESSA', color: t.crit };
+            return { text: api.uplink && api.uplink.found ? 'WIFI STORE ATTIVO' : 'NO WIFI STORE', color: t.crit };
         }
 
         /* ==========================================================================
-         * SCHEDA 1: LIVE & PLAYER (Coordinate rigorose 1600x520 -> area utile 24..1576 x 46..508)
+         * SCHEDA 1: LIVE & PLAYER (1600x520 via MGU Store Wi-Fi Uplink)
          * ========================================================================== */
         function drawLiveTab(cv, t) {
             var isStreaming = hasVideoFrame && (player.state === 'PLAYING' || player.state === 'STARTING');
@@ -246,9 +243,7 @@ mgu.run({
                 var areaX = 24, areaY = 44, areaW = 1552, areaH = 464;
 
                 if (aspect === 'wide') {
-                    // Modalita' panoramica widescreen
                     cv.image(IMG_ID, areaX, areaY, areaW, areaH);
-                    // Controlli flottanti discreti in alto a sinistra/destra
                     cv.roundRect(40, 56, 260, 40, 20, withAlpha('#000000', 0.72));
                     cv.circle(62, 76, 6, '#ef4444');
                     cv.text(trimStr(player.sourceLabel, 18) + ' (' + player.fps + ' fps)', 78, 82, 15, '#ffffff', { font: 'bold' });
@@ -256,7 +251,6 @@ mgu.run({
                     drawInteractiveBtn(cv, t, 1210, 56, 170, 40, '16:9 Originale', 'vid_aspect', toggleAspectMode, { active: true });
                     drawInteractiveBtn(cv, t, 1392, 56, 168, 40, 'STOP VIDEO', 'vid_stop', toggleLiveOrStop, { primary: true, color: '#e1001a' });
                 } else {
-                    // Modalita' 16:9 non deformata (825 x 464) a sinistra + pannello comandi rapidi a destra!
                     var vh = areaH;
                     var vw = Math.round(vh * (player.w / Math.max(1, player.h)));
                     if (vw > 1060) vw = 1060;
@@ -287,33 +281,32 @@ mgu.run({
                 return;
             }
 
-            // Schermata Standby / Controllo Rapido (perfettamente centrata in 1600x520)
-            G.panel(cv, t, 24, 46, 940, 460, 'Controllo Diretta 70mai A810');
+            // Schermata Standby / Ponte Uplink MGU Store
+            G.panel(cv, t, 24, 46, 940, 460, 'Connessione 70mai via MGU Store Wi-Fi');
 
             var connected = api.status === 'CONNECTED_WIFI' || api.status === 'CONNECTED_USB';
             var stColor = connected ? '#2fd27a' : (api.status === 'PROBING' ? '#2a8cff' : t.warn);
             var stTitle = player.state === 'STARTING'
                 ? 'AVVIO STREAMING VIDEO IN CORSO...'
-                : (connected ? '70MAI A810 PRONTA ALLA RIPRODUZIONE' : '70MAI A810 IN ATTESA DI CONNESSIONE');
+                : (connected ? '70MAI CONNESSA TRAMITE MGU STORE (' + api.ip + ')' : 'COLLEGA IL WI-FI DI MGU STORE ALLA 70MAI');
 
-            G.pill(cv, t, 48, 106, 892, 42, stTitle, { color: stColor, size: 18, spacing: 1 });
+            G.pill(cv, t, 48, 104, 892, 42, stTitle, { color: stColor, size: 18, spacing: 1 });
 
-            cv.text('Endpoint RTSP:', 48, 184, 17, t.dim, { font: 'bold' });
-            cv.text(api.getLiveRtspUrl(), 220, 184, 19, t.accent2, { font: 'bold' });
+            cv.text('Wi-Fi MGU Store:', 48, 180, 17, t.dim, { font: 'bold' });
+            cv.text(trimStr(api.uplink ? api.uplink.summary : '--', 54), 230, 180, 19, api.uplink && api.uplink.found ? '#2fd27a' : t.warn, { font: 'bold' });
 
-            cv.text('Rete Wi-Fi BMW:', 48, 220, 17, t.dim, { font: 'bold' });
-            cv.text(trimStr(api.mguNetInfo, 56), 220, 220, 18, '#ffffff');
+            cv.text('Endpoint RTSP:', 48, 216, 17, t.dim, { font: 'bold' });
+            cv.text(api.getLiveRtspUrl() + '  (' + api.portsInfo + ')', 230, 216, 17, t.accent2, { font: 'bold' });
 
             var detailMsg = player.lastError || api.lastError || ('Trovati ' + api.clips.length + ' video sulla scheda SD/USB.');
-            cv.roundRect(48, 246, 892, 64, 12, withAlpha('#ffffff', 0.05));
-            cv.text(trimStr(detailMsg, 78), 68, 285, 17, player.state === 'ERROR' ? t.crit : t.text);
+            cv.roundRect(48, 242, 892, 66, 12, withAlpha('#ffffff', 0.05));
+            cv.text(trimStr(detailMsg, 78), 66, 282, 17, player.state === 'ERROR' ? t.crit : t.text);
 
-            // 4 Grandi Pulsanti Touch + Rotella iDrive direttamente sulla pagina!
-            drawInteractiveBtn(cv, t, 48, 334, 434, 62, 'AVVIA LIVE RTSP', 'btn_start_live', toggleLiveOrStop, {
+            drawInteractiveBtn(cv, t, 48, 332, 434, 62, 'AVVIA LIVE RTSP', 'btn_start_live', toggleLiveOrStop, {
                 primary: true,
                 color: '#2a8cff'
             });
-            drawInteractiveBtn(cv, t, 506, 334, 434, 62, 'SCANSIONA WI-FI / USB', 'btn_rescan', triggerScan, {
+            drawInteractiveBtn(cv, t, 506, 332, 434, 62, 'SCANSIONA WI-FI STORE / USB', 'btn_rescan', triggerScan, {
                 active: api.status === 'PROBING'
             });
 
@@ -323,34 +316,34 @@ mgu.run({
             });
             drawInteractiveBtn(cv, t, 506, 412, 434, 54, 'STREAM: ' + api.rtspPath, 'btn_cycle_rtsp', cycleRtspPreset);
 
-            // Colonna destra: Guida Rapida Connessione in Auto
-            G.panel(cv, t, 984, 46, 592, 460, 'Stato Sistema & Guida');
+            // Colonna destra: Istruzioni uso tramite MGU Store Uplink
+            G.panel(cv, t, 984, 46, 592, 460, 'Come collegarla da MGU Store');
+            var ipModeLabel = (settings.get('cameraIp') || 'auto') === 'auto' ? ('AUTO -> ' + api.ip) : api.ip;
             var infoRows = [
-                ['IP DASHCAM', api.ip + ' (tocca sotto per cambiare)'],
-                ['CLIP RILEVATE', api.clips.length + ' file MP4 (Wi-Fi / USB / MGU)'],
-                ['FORMATO VIDEO', (settings.get('aspectMode') || '16:9') === '16:9' ? '16:9 Originale nitido' : 'Wide Schermo Intero'],
-                ['DECODER MGU', player.ffmpegPath ? 'ffmpeg attivo' : 'ffmpeg assente sulla MGU']
+                ['1. ACCENDI HOTSPOT 70MAI', 'Attiva il Wi-Fi sulla dashcam 70mai A810 (2.4 GHz)'],
+                ['2. WI-FI DI MGU STORE', 'In MGU Store -> Impostazioni -> Wi-Fi scegli 70mai_A810'],
+                ['3. GATEWAY RILEVATO', ipModeLabel + '  |  ' + api.clips.length + ' file trovati'],
+                ['4. ALTERNATIVA USB', 'Oppure inserisci la MicroSD in un lettore USB in auto']
             ];
             for (var i = 0; i < infoRows.length; i++) {
-                var ry = 122 + i * 62;
-                cv.text(infoRows[i][0], 1008, ry, 15, t.dim, { font: 'bold' });
-                cv.text(infoRows[i][1], 1008, ry + 24, 18, '#ffffff', { font: 'bold' });
+                var ry = 118 + i * 62;
+                cv.text(infoRows[i][0], 1008, ry, 15, t.accent2, { font: 'bold' });
+                cv.text(infoRows[i][1], 1008, ry + 24, 17, '#ffffff');
                 cv.fillRect(1008, ry + 38, 544, 1, withAlpha(t.tick, 0.22));
             }
 
-            drawInteractiveBtn(cv, t, 1008, 384, 264, 54, 'IP: ' + api.ip, 'btn_cycle_ip', cycleCameraIp);
-            drawInteractiveBtn(cv, t, 1288, 384, 264, 54, 'PROPORZIONI: ' + (settings.get('aspectMode') || '16:9').toUpperCase(), 'btn_aspect_home', toggleAspectMode);
+            drawInteractiveBtn(cv, t, 1008, 384, 264, 54, 'IP: ' + ((settings.get('cameraIp') || 'auto').toUpperCase()), 'btn_cycle_ip', cycleCameraIp);
+            drawInteractiveBtn(cv, t, 1288, 384, 264, 54, 'FORMATO: ' + (settings.get('aspectMode') || '16:9').toUpperCase(), 'btn_aspect_home', toggleAspectMode);
 
-            cv.text('Usa Touch o Rotella iDrive per selezionare ogni pulsante', 1280, 476, 15, t.dim, { align: 'center' });
+            cv.text('Permesso mguInternet attivo: comunica direttamente col Wi-Fi MGU Store', 1280, 476, 14, '#2fd27a', { align: 'center', font: 'bold' });
         }
 
         /* ==========================================================================
-         * SCHEDA 2: ARCHIVIO VIDEO SD / USB (Con filtri, click diretto e scroll)
+         * SCHEDA 2: ARCHIVIO VIDEO SD / USB
          * ========================================================================== */
         function drawArchiveTab(cv, t) {
-            G.panel(cv, t, 24, 46, 1552, 460, 'Archivio Registrazioni 70mai A810 (Wi-Fi & USB)');
+            G.panel(cv, t, 24, 46, 1552, 460, 'Archivio Registrazioni 70mai A810 (Wi-Fi MGU Store & USB)');
 
-            // Barra filtri + Azioni in alto (y = 98)
             var fx = 48;
             for (var f = 0; f < FILTERS.length; f++) {
                 (function (idx) {
@@ -371,11 +364,11 @@ mgu.run({
             var list = getFilteredClips();
             if (!list.length) {
                 cv.roundRect(48, 160, 1504, 280, 14, withAlpha('#ffffff', 0.03));
-                cv.text('Nessun file video trovato in questa categoria (' + api.ip + ' / porte USB).', 800, 275, 23, t.dim, {
+                cv.text('Nessun file video trovato su ' + api.ip + ' o sulle porte USB.', 800, 272, 23, t.dim, {
                     align: 'center',
                     font: 'bold'
                 });
-                cv.text(api.lastError || 'Collega il Wi-Fi della BMW all\'hotspot 70mai oppure inserisci la MicroSD in USB e premi Scansiona Ora.', 800, 318, 18, t.accent2, {
+                cv.text(api.lastError || 'Connetti il Wi-Fi di MGU Store alla rete 70mai_A810 (oppure collega la SD via USB) e premi Scansiona Ora.', 800, 316, 18, t.accent2, {
                     align: 'center'
                 });
                 return;
@@ -409,7 +402,6 @@ mgu.run({
                 })(visible[i], i);
             }
 
-            // Barra di scorrimento laterale per liste lunghe (integrata con Display.onScroll)
             if (list.length > maxVisible) {
                 var trackY = 154, trackH = 302;
                 var barH = Math.max(44, Math.round(trackH * (maxVisible / list.length)));
@@ -424,30 +416,30 @@ mgu.run({
         }
 
         /* ==========================================================================
-         * SCHEDA 3: DIAGNOSTICA RETE & DECODER
+         * SCHEDA 3: DIAGNOSTICA UPLINK MGU STORE & PORTE 70MAI
          * ========================================================================== */
         function drawDiagTab(cv, t) {
-            G.panel(cv, t, 24, 46, 1552, 460, 'Diagnostica Reale Connessione BMW <-> 70mai A810');
+            G.panel(cv, t, 24, 46, 1552, 460, 'Diagnostica Uplink Wi-Fi MGU Store <-> 70mai A810');
 
             var rows = [
-                ['STATO CONNESSIONE', api.status + (api.lastScanTime ? ' (ore ' + api.lastScanTime + ')' : '')],
-                ['INTERFACCE RETE BMW', trimStr(api.mguNetInfo, 68)],
-                ['IP DASHCAM TARGET', api.ip + '   |   RTSP: ' + api.getLiveRtspUrl()],
-                ['RISPOSTA CGI 70MAI', trimStr(api.devInfo || api.lastError || 'Nessuna risposta HTTP CGI', 68)],
-                ['DECODER VIDEO MGU', player.ffmpegPath ? ('Attivo: ' + player.ffmpegPath + ' (' + player.w + 'x' + player.h + ')') : 'NON TROVATO (/usr/bin/ffmpeg assente)'],
-                ['CARTELLA CLIP MGU', trimStr(api.savedDir, 68)]
+                ['UPLINK MGU STORE', trimStr(api.uplink ? api.uplink.summary : 'Non rilevato', 68)],
+                ['STATO & PORTE TCP', api.status + '   |   ' + api.portsInfo],
+                ['GATEWAY / IP TARGET', 'Modalita\': ' + (settings.get('cameraIp') || 'auto').toUpperCase() + '  ->  IP attivo: ' + api.ip],
+                ['ENDPOINT RTSP', api.getLiveRtspUrl()],
+                ['RISPOSTA HTTP 70MAI', trimStr(api.devInfo || api.lastError || 'Nessuna risposta HTTP', 68)],
+                ['DECODER VIDEO MGU', player.ffmpegPath ? ('Attivo: ' + player.ffmpegPath + ' (' + player.w + 'x' + player.h + ')') : 'NON TROVATO (/usr/bin/ffmpeg assente)']
             ];
 
             for (var i = 0; i < rows.length; i++) {
-                var ry = 118 + i * 52;
+                var ry = 116 + i * 52;
                 cv.text(rows[i][0], 52, ry, 16, t.dim, { font: 'bold' });
                 cv.text(rows[i][1], 1548, ry, 18, '#ffffff', { align: 'right', font: 'bold' });
                 if (i < rows.length - 1) cv.fillRect(52, ry + 15, 1496, 1, withAlpha(t.tick, 0.24));
             }
 
-            drawInteractiveBtn(cv, t, 52, 434, 340, 52, 'TEST CONNESSIONE ORA', 'diag_scan', triggerScan, { primary: true });
-            drawInteractiveBtn(cv, t, 412, 434, 340, 52, 'CAMBIA IP (' + api.ip + ')', 'diag_ip', cycleCameraIp);
-            drawInteractiveBtn(cv, t, 772, 434, 380, 52, 'CANALE RTSP (' + api.rtspPath + ')', 'diag_rtsp', cycleRtspPreset);
+            drawInteractiveBtn(cv, t, 52, 434, 340, 52, 'SCANSIONA UPLINK ORA', 'diag_scan', triggerScan, { primary: true });
+            drawInteractiveBtn(cv, t, 412, 434, 360, 52, 'MODALITA IP: ' + (settings.get('cameraIp') || 'auto').toUpperCase(), 'diag_ip', cycleCameraIp);
+            drawInteractiveBtn(cv, t, 792, 434, 380, 52, 'CANALE RTSP (' + api.rtspPath + ')', 'diag_rtsp', cycleRtspPreset);
         }
 
         function drawParkedLock(cv, t) {
@@ -459,7 +451,6 @@ mgu.run({
             cv.text('Fermati per utilizzare il player o disattiva il blocco da Settings.', W / 2, 316, 18, t.dim, { align: 'center' });
         }
 
-        /* ---------- Master Render Loop (1600x520 puro, zero doppio scaling!) ---------- */
         function render() {
             var moving = isDriving();
             if (moving && (player.state === 'PLAYING' || player.state === 'STARTING')) {
@@ -488,7 +479,7 @@ mgu.run({
 
         ctx.loop('MAIN', 20, render);
         return render().then(function () {
-            log.info('70mai A810 v2.1.0 initialized (native mgu-render/1 1600x520)');
+            log.info('70mai A810 v2.2.0 initialized (MGU Store mgu-uplink + mguInternet enabled)');
         });
     }
 });

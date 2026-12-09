@@ -5,6 +5,7 @@
   "version": "2.0.0",
   "vendor": "custom",
   "loggingId": "OAA8",
+  "mguInternet": true,
   "iconGlyph": "airconsole",
   "signals": {
     "de.bmw.infotainment.vehicle.Vehicle2": {

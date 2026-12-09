@@ -1,21 +1,28 @@
 'use strict';
 /**
- * api_client.js - Client Reale 70mai A810 Wi-Fi HTTP & USB Mass Storage (Compatibile Node 8 stretto).
+ * api_client.js - Client Reale 70mai A810 tramite MGU Store Uplink (mgu-uplink) & USB (Node 8 stretto).
  *
- * Nessuna API Node 10+ (usa url.parse, req.setTimeout, fs.readdirSync + fs.statSync, mkdirpSync):
- *   - Interroga il web server 70mai A810 su http://<ip>/ (CGI + directory SD anche annidate)
- *   - Scansiona le porte USB Linux della MGU (/media, /mnt, /tmp/mnt, /run/media) per schede MicroSD
- *   - Rileva gli IP di rete attuali della centralina BMW per diagnostica immediata in auto
+ * Architettura di rete specifica per BMW iDrive 7 + MGU Store:
+ *   1. Richiede "mguInternet": true in package.json (abilitato in build.py) affinche' il firewall UID
+ *      di MGU Store consenta all'app di inviare pacchetti sull'interfaccia gestita da mgu-uplink.
+ *   2. Legge /proc/net/route e os.networkInterfaces() per individuare l'interfaccia Wi-Fi/USB di
+ *      MGU Store (wlan0, wlan1, mlan0, usb0, ecc., ignorando le VLAN interne BMW 169.254.x.x / 160.48.x.x).
+ *   3. Forza localAddress sull'interfaccia mgu-uplink quando la subnet coincide, cosi' il traffico verso
+ *      la dashcam funziona ANCHE quando il Wi-Fi della 70mai non ha accesso a Internet (assenza di default route).
+ *   4. In modalita' "auto", testa automaticamente il gateway rilevato da MGU Store + 192.168.0.1 + 192.72.1.1
+ *      sia su porta HTTP 80 sia su porta RTSP 554.
  */
 
 var fs = require('fs');
 var path = require('path');
 var http = require('http');
+var net = require('net');
 var urlMod = require('url');
 var os = require('os');
 
 var SD_PATHS = ['/sd/', '/SD/', '/DCIM/', '/sdcard/', '/Normal/', '/Event/', '/Parking/'];
 var USB_ROOTS = ['/media', '/mnt', '/tmp/mnt', '/run/media'];
+var KNOWN_70MAI_IPS = ['192.168.0.1', '192.72.1.1', '192.168.1.1'];
 
 function mkdirpSync(dirPath) {
     var resolved = path.resolve(dirPath);
@@ -29,7 +36,158 @@ function mkdirpSync(dirPath) {
     } catch (e) { /* ignore read-only */ }
 }
 
-function httpGet(targetUrl, timeoutMs) {
+function sameSubnet24(ipA, ipB) {
+    if (!ipA || !ipB) return false;
+    var a = String(ipA).split('.');
+    var b = String(ipB).split('.');
+    return a.length === 4 && b.length === 4 && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+}
+
+function guessGateway24(ip) {
+    var p = String(ip || '').split('.');
+    if (p.length !== 4) return null;
+    return p[0] + '.' + p[1] + '.' + p[2] + '.1';
+}
+
+function isInternalBmwInterface(ifaceName, ip) {
+    if (!ip) return true;
+    // Link-local & subnet diagnostiche interne BMW (SOME/IP, Ethernet interna OABR/ZGW)
+    if (ip.indexOf('169.254.') === 0 || ip.indexOf('160.48.') === 0 || ip.indexOf('127.') === 0) return true;
+    var low = String(ifaceName || '').toLowerCase();
+    if (low.indexOf('vlan') === 0 || low.indexOf('can') === 0 || low.indexOf('lo') === 0 || low.indexOf('eth0.') === 0) return true;
+    return false;
+}
+
+function isPreferredUplinkName(ifaceName) {
+    var low = String(ifaceName || '').toLowerCase();
+    return low.indexOf('wlan') === 0 || low.indexOf('wl') === 0 || low.indexOf('mlan') === 0 ||
+           low.indexOf('usb') === 0 || low.indexOf('enx') === 0 || low.indexOf('rndis') === 0 ||
+           low.indexOf('wwan') === 0;
+}
+
+/** Legge /proc/net/route su Linux MGU per trovare il vero gateway DHCP assegnato a wlan0/usb0 */
+function readLinuxGateways() {
+    var map = {};
+    if (process.platform !== 'linux') return map;
+    try {
+        var txt = fs.readFileSync('/proc/net/route', 'utf8');
+        var lines = txt.split(/\r?\n/);
+        for (var i = 1; i < lines.length; i++) {
+            var cols = lines[i].trim().split(/\s+/);
+            if (cols.length < 3) continue;
+            var iface = cols[0];
+            var gwHex = cols[2];
+            if (gwHex && gwHex !== '00000000' && gwHex.length === 8) {
+                var b0 = parseInt(gwHex.slice(6, 8), 16);
+                var b1 = parseInt(gwHex.slice(4, 6), 16);
+                var b2 = parseInt(gwHex.slice(2, 4), 16);
+                var b3 = parseInt(gwHex.slice(0, 2), 16);
+                if (!isNaN(b0) && !map[iface]) {
+                    map[iface] = b0 + '.' + b1 + '.' + b2 + '.' + b3;
+                }
+            }
+        }
+    } catch (e) {}
+    return map;
+}
+
+/**
+ * Rileva lo stato dell'uplink Wi-Fi/USB gestito da MGU Store (mgu-uplink).
+ * Ritorna: { found, iface, localIp, gateway, summary, allInterfaces }
+ */
+function detectMguUplink() {
+    var routeGws = readLinuxGateways();
+    var candidates = [];
+    var allList = [];
+
+    try {
+        var ifaces = os.networkInterfaces();
+        var names = Object.keys(ifaces);
+        for (var i = 0; i < names.length; i++) {
+            var name = names[i];
+            var addrs = ifaces[name] || [];
+            for (var j = 0; j < addrs.length; j++) {
+                var info = addrs[j];
+                var isV4 = info.family === 'IPv4' || info.family === 4;
+                if (!isV4 || info.internal || !info.address) continue;
+                allList.push(name + ':' + info.address);
+
+                if (isInternalBmwInterface(name, info.address)) continue;
+                var gw = routeGws[name] || guessGateway24(info.address);
+                candidates.push({
+                    iface: name,
+                    localIp: info.address,
+                    gateway: gw,
+                    preferred: isPreferredUplinkName(name)
+                });
+            }
+        }
+    } catch (e) {}
+
+    // Ordina dando priorita' a wlan0 / usb0 (le interfacce usate da mgu-uplink su MGU Store)
+    candidates.sort(function (a, b) {
+        if (a.preferred !== b.preferred) return a.preferred ? -1 : 1;
+        return 0;
+    });
+
+    var best = candidates[0] || null;
+    if (!best) {
+        return {
+            found: false,
+            iface: null,
+            localIp: null,
+            gateway: null,
+            candidates: [],
+            summary: allList.length ? ('Solo rete interna BMW (' + allList.join(', ') + ')') : 'Wi-Fi MGU Store disconnesso'
+        };
+    }
+
+    return {
+        found: true,
+        iface: best.iface,
+        localIp: best.localIp,
+        gateway: best.gateway,
+        candidates: candidates,
+        summary: best.iface + ' (' + best.localIp + ' -> GW ' + best.gateway + ')'
+    };
+}
+
+function findLocalBindForTarget(targetIp, uplink) {
+    if (!uplink || !uplink.candidates) return null;
+    for (var i = 0; i < uplink.candidates.length; i++) {
+        var c = uplink.candidates[i];
+        if (sameSubnet24(c.localIp, targetIp)) return c.localIp;
+    }
+    return null;
+}
+
+function probeTcpPort(host, port, localAddr, timeoutMs) {
+    return new Promise(function (resolve) {
+        var done = false;
+        var sock = new net.Socket();
+        var opts = { host: host, port: port };
+        if (localAddr) opts.localAddress = localAddr;
+
+        function finish(ok) {
+            if (done) return;
+            done = true;
+            try { sock.destroy(); } catch (e) {}
+            resolve(ok);
+        }
+
+        sock.setTimeout(timeoutMs || 1100);
+        sock.on('connect', function () { finish(true); });
+        sock.on('timeout', function () { finish(false); });
+        sock.on('error', function () { finish(false); });
+        try {
+            sock.connect(opts);
+        } catch (e) {
+            finish(false);
+        }
+    });
+}
+
+function httpGet(targetUrl, timeoutMs, localAddr) {
     return new Promise(function (resolve, reject) {
         var parsed = urlMod.parse(targetUrl);
         var done = false;
@@ -38,8 +196,9 @@ function httpGet(targetUrl, timeoutMs) {
             port: parsed.port ? Number(parsed.port) : 80,
             path: parsed.path || '/',
             method: 'GET',
-            headers: { 'User-Agent': 'BMW-MGU-70mai/2.1', 'Connection': 'close' }
+            headers: { 'User-Agent': 'BMW-MGU-70mai/2.2', 'Connection': 'close' }
         };
+        if (localAddr) opts.localAddress = localAddr;
 
         var req = http.get(opts, function (res) {
             var body = '';
@@ -53,7 +212,7 @@ function httpGet(targetUrl, timeoutMs) {
             });
         });
 
-        req.setTimeout(timeoutMs || 1600, function () {
+        req.setTimeout(timeoutMs || 1500, function () {
             if (done) return;
             done = true;
             req.abort();
@@ -105,7 +264,7 @@ function parseDirectoryHtml(html, pageUrl) {
                 sizeMb: null
             });
         } else if (/\/$/.test(clean) && clean.indexOf('..') === -1 && subdirs.length < 8) {
-            if ( /(normal|event|park|front|rear|back|dcim|media|video|emr|202)/i.test(clean) ) {
+            if (/(normal|event|park|front|rear|back|dcim|media|video|emr|202)/i.test(clean)) {
                 subdirs.push(fullUrl);
             }
         }
@@ -113,35 +272,18 @@ function parseDirectoryHtml(html, pageUrl) {
     return { files: files, subdirs: subdirs };
 }
 
-function detectMguIps() {
-    var out = [];
-    try {
-        var ifaces = os.networkInterfaces();
-        var names = Object.keys(ifaces);
-        for (var i = 0; i < names.length; i++) {
-            var list = ifaces[names[i]] || [];
-            for (var j = 0; j < list.length; j++) {
-                var info = list[j];
-                var isV4 = info.family === 'IPv4' || info.family === 4;
-                if (isV4 && !info.internal && info.address) {
-                    out.push(names[i] + ': ' + info.address);
-                }
-            }
-        }
-    } catch (e) {}
-    return out.length ? out.join('  |  ') : 'Nessuna interfaccia Wi-Fi attiva';
-}
-
 function MaiA810Client(ctx, log) {
     this.ctx = ctx;
     this.log = log;
+    this.ipSetting = 'auto';
     this.ip = '192.168.0.1';
     this.rtspPath = '/livestream/12';
 
+    this.uplink = detectMguUplink();
     this.status = 'DISCONNECTED';
-    this.lastError = 'In attesa di scansione...';
+    this.lastError = 'In attesa di scansione uplink MGU Store...';
     this.devInfo = null;
-    this.mguNetInfo = detectMguIps();
+    this.portsInfo = 'HTTP 80: --  |  RTSP 554: --';
     this.clips = [];
     this.selectedIndex = 0;
     this.lastScanTime = null;
@@ -151,14 +293,36 @@ function MaiA810Client(ctx, log) {
     mkdirpSync(this.savedDir);
 }
 
-MaiA810Client.prototype.setConfig = function (ip, rtspPath) {
-    if (ip) this.ip = ip;
+MaiA810Client.prototype.setConfig = function (ipSetting, rtspPath) {
+    if (ipSetting) {
+        this.ipSetting = ipSetting;
+        if (ipSetting !== 'auto') {
+            this.ip = ipSetting;
+        } else if (this.uplink && this.uplink.gateway) {
+            this.ip = this.uplink.gateway;
+        }
+    }
     if (rtspPath) this.rtspPath = rtspPath;
 };
 
 MaiA810Client.prototype.getLiveRtspUrl = function () {
+    // Se la camera risponde su 192.72.1.1 e l'utente ha lasciato il default /livestream/12, suggerisce /liveRTSP/av4
     var p = this.rtspPath.charAt(0) === '/' ? this.rtspPath : '/' + this.rtspPath;
     return 'rtsp://' + this.ip + ':554' + p;
+};
+
+MaiA810Client.prototype._buildCandidateIps = function () {
+    if (this.ipSetting && this.ipSetting !== 'auto') {
+        return [this.ipSetting];
+    }
+    var list = [];
+    if (this.uplink && this.uplink.gateway) {
+        list.push(this.uplink.gateway);
+    }
+    for (var i = 0; i < KNOWN_70MAI_IPS.length; i++) {
+        if (list.indexOf(KNOWN_70MAI_IPS[i]) === -1) list.push(KNOWN_70MAI_IPS[i]);
+    }
+    return list;
 };
 
 MaiA810Client.prototype.scan = function () {
@@ -167,13 +331,16 @@ MaiA810Client.prototype.scan = function () {
     self.scanning = true;
     self.status = 'PROBING';
     self.lastError = null;
-    self.mguNetInfo = detectMguIps();
+    self.uplink = detectMguUplink();
 
+    var candidates = self._buildCandidateIps();
     var foundClips = [];
-    var base = 'http://' + self.ip;
     var wifiReached = false;
+    var rtspOpen = false;
+    var httpOpen = false;
     var authBlocked = false;
     var netErr = null;
+    var activeIp = candidates[0] || '192.168.0.1';
 
     function addUniqueClip(clip) {
         for (var i = 0; i < foundClips.length; i++) {
@@ -182,57 +349,99 @@ MaiA810Client.prototype.scan = function () {
         foundClips.push(clip);
     }
 
-    return httpGet(base + '/cgi-bin/getdevinfo.cgi', 1400).then(function (info) {
-        if (info.status === 200) {
+    // 1. In modalita' Auto (o singolo IP), trova quale IP ha porta 80 o 554 aperta tramite MGU Store Uplink
+    var probeChain = Promise.resolve(null);
+    candidates.forEach(function (candIp) {
+        probeChain = probeChain.then(function (winner) {
+            if (winner) return winner;
+            var bindIp = findLocalBindForTarget(candIp, self.uplink);
+            return Promise.all([
+                probeTcpPort(candIp, 80, bindIp, 950),
+                probeTcpPort(candIp, 554, bindIp, 950)
+            ]).then(function (res) {
+                if (res[0] || res[1]) {
+                    return { ip: candIp, bindIp: bindIp, p80: res[0], p554: res[1] };
+                }
+                return null;
+            });
+        });
+    });
+
+    return probeChain.then(function (hit) {
+        var bindIp = null;
+        if (hit) {
+            activeIp = hit.ip;
+            self.ip = hit.ip;
+            bindIp = hit.bindIp;
+            httpOpen = hit.p80;
+            rtspOpen = hit.p554;
             wifiReached = true;
-            self.devInfo = info.body.replace(/\s+/g, ' ').trim().slice(0, 140);
-        } else if (info.status === 401 || info.status === 403) {
-            authBlocked = true;
+            // Adatta automaticamente il path RTSP tipico di 192.72.1.1 se era sul default
+            if (hit.ip === '192.72.1.1' && self.rtspPath === '/livestream/12') {
+                self.rtspPath = '/liveRTSP/av4';
+            }
+        } else {
+            activeIp = self.ipSetting !== 'auto' ? self.ipSetting : (self.uplink.gateway || '192.168.0.1');
+            self.ip = activeIp;
+            bindIp = findLocalBindForTarget(activeIp, self.uplink);
         }
-    }).catch(function (e) {
-        netErr = e.code || e.message;
-    }).then(function () {
-        if (authBlocked) return;
-        var subQueue = [];
-        var chain = Promise.resolve();
 
-        SD_PATHS.forEach(function (sub) {
-            chain = chain.then(function () {
-                if (authBlocked) return;
-                var pageUrl = base + sub;
-                return httpGet(pageUrl, 1300).then(function (res) {
-                    if (res.status === 200) {
-                        wifiReached = true;
-                        var parsed = parseDirectoryHtml(res.body, pageUrl);
-                        parsed.files.forEach(addUniqueClip);
-                        parsed.subdirs.forEach(function (sd) {
-                            if (subQueue.indexOf(sd) === -1 && subQueue.length < 10) subQueue.push(sd);
-                        });
-                    } else if (res.status === 401 || res.status === 403) {
-                        authBlocked = true;
-                    }
-                }).catch(function (e) {
-                    if (!netErr) netErr = e.code || e.message;
-                });
-            });
-        });
+        self.portsInfo = 'HTTP 80: ' + (httpOpen ? 'APERTA' : 'CHIUSA') + '  |  RTSP 554: ' + (rtspOpen ? 'APERTA' : 'CHIUSA');
+        if (!httpOpen && !hit) return;
 
-        return chain.then(function () {
-            var subChain = Promise.resolve();
-            subQueue.forEach(function (subUrl) {
-                subChain = subChain.then(function () {
-                    return httpGet(subUrl, 1300).then(function (res) {
+        var base = 'http://' + activeIp;
+        return httpGet(base + '/cgi-bin/getdevinfo.cgi', 1300, bindIp).then(function (info) {
+            if (info.status === 200) {
+                wifiReached = true;
+                self.devInfo = info.body.replace(/\s+/g, ' ').trim().slice(0, 140);
+            } else if (info.status === 401 || info.status === 403) {
+                authBlocked = true;
+            }
+        }).catch(function (e) {
+            netErr = e.code || e.message;
+        }).then(function () {
+            if (authBlocked) return;
+            var subQueue = [];
+            var chain = Promise.resolve();
+
+            SD_PATHS.forEach(function (sub) {
+                chain = chain.then(function () {
+                    if (authBlocked) return;
+                    var pageUrl = base + sub;
+                    return httpGet(pageUrl, 1200, bindIp).then(function (res) {
                         if (res.status === 200) {
-                            var parsed = parseDirectoryHtml(res.body, subUrl);
+                            wifiReached = true;
+                            var parsed = parseDirectoryHtml(res.body, pageUrl);
                             parsed.files.forEach(addUniqueClip);
+                            parsed.subdirs.forEach(function (sd) {
+                                if (subQueue.indexOf(sd) === -1 && subQueue.length < 10) subQueue.push(sd);
+                            });
+                        } else if (res.status === 401 || res.status === 403) {
+                            authBlocked = true;
                         }
-                    }).catch(function () {});
+                    }).catch(function (e) {
+                        if (!netErr) netErr = e.code || e.message;
+                    });
                 });
             });
-            return subChain;
+
+            return chain.then(function () {
+                var subChain = Promise.resolve();
+                subQueue.forEach(function (subUrl) {
+                    subChain = subChain.then(function () {
+                        return httpGet(subUrl, 1200, bindIp).then(function (res) {
+                            if (res.status === 200) {
+                                var parsed = parseDirectoryHtml(res.body, subUrl);
+                                parsed.files.forEach(addUniqueClip);
+                            }
+                        }).catch(function () {});
+                    });
+                });
+                return subChain;
+            });
         });
     }).then(function () {
-        // 2. Scansione porte USB Mass Storage (compatibile Node 8 fs.readdirSync + statSync)
+        // 2. Scansione porte USB Mass Storage
         var usbFound = false;
         for (var r = 0; r < USB_ROOTS.length; r++) {
             var root = USB_ROOTS[r];
@@ -256,7 +465,7 @@ MaiA810Client.prototype.scan = function () {
             }
         }
 
-        // 3. Clip gia' salvate sulla memoria interna MGU
+        // 3. Clip salvate in locale sulla MGU
         var savedFiles = self._walkMp4(self.savedDir, 1, 40);
         for (var s = 0; s < savedFiles.length; s++) {
             var sf = savedFiles[s];
@@ -280,21 +489,31 @@ MaiA810Client.prototype.scan = function () {
 
         if (authBlocked) {
             self.status = 'AUTH_REQUIRED';
-            self.lastError = 'A810 richiede conferma sul tasto fisico della dashcam (HTTP 401/403).';
+            self.lastError = '70mai rilevata su ' + self.ip + ' ma richiede conferma tasto fisico / token app (401/403).';
         } else if (wifiReached) {
             self.status = 'CONNECTED_WIFI';
-            self.lastError = foundClips.length ? null : 'Connesso a ' + self.ip + ' (nessun MP4 esposto via HTTP, prova Live RTSP).';
+            if (!foundClips.length) {
+                self.lastError = rtspOpen
+                    ? ('Connessa via MGU Store a ' + self.ip + ' (RTSP 554 pronta! Avvia Live RTSP).')
+                    : ('Gateway ' + self.ip + ' risponde ma non espone /sd/: assicurati che MGU Store sia sul Wi-Fi 70mai!');
+            } else {
+                self.lastError = null;
+            }
         } else if (usbFound) {
             self.status = 'CONNECTED_USB';
             self.lastError = null;
         } else {
             self.status = 'DISCONNECTED';
-            self.lastError = '70mai non raggiungibile su ' + self.ip + ' (' + (netErr || 'nessuna risposta') + ')';
+            if (!self.uplink.found) {
+                self.lastError = 'Wi-Fi MGU Store spento: apri MGU Store -> Impostazioni -> Wi-Fi e connettilo alla 70mai!';
+            } else {
+                self.lastError = 'Nessuna 70mai su ' + self.ip + ' (MGU Store e\' su ' + self.uplink.localIp + ': collegalo al Wi-Fi 70mai!).';
+            }
         }
 
         self.lastScanTime = new Date().toTimeString().slice(0, 8);
         self.scanning = false;
-        if (self.log) self.log.info('70mai A810 scan: ' + self.status + ' (' + self.clips.length + ' clips)');
+        if (self.log) self.log.info('70mai scan: ' + self.status + ' ip=' + self.ip + ' uplink=' + self.uplink.summary);
     }).catch(function (err) {
         self.scanning = false;
         self.status = 'DISCONNECTED';
@@ -346,12 +565,16 @@ MaiA810Client.prototype.saveClipToMgu = function (clip) {
 
     return new Promise(function (resolve, reject) {
         var parsed = urlMod.parse(clip.url);
+        var bindIp = findLocalBindForTarget(parsed.hostname, self.uplink);
         var out = fs.createWriteStream(dest);
-        var req = http.get({
+        var opts = {
             hostname: parsed.hostname,
             port: parsed.port ? Number(parsed.port) : 80,
             path: parsed.path || '/'
-        }, function (res) {
+        };
+        if (bindIp) opts.localAddress = bindIp;
+
+        var req = http.get(opts, function (res) {
             if (res.statusCode !== 200) {
                 out.close();
                 return reject(new Error('HTTP ' + res.statusCode));

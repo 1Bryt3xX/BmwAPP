@@ -1,10 +1,11 @@
 {
   "id": "dashcam_70mai",
   "title": "70mai A810",
-  "description": "Client nativo 70mai A810 per BMW iDrive 7 (mgu-render/1). Connessione Wi-Fi (192.168.0.1) e USB Mass Storage, controllo completo Touch + Rotella iDrive, archivio MP4 reale e player RTSP/MP4 con proporzioni 16:9 o Wide.",
-  "version": "2.1.0",
+  "description": "Client nativo 70mai A810 per BMW iDrive 7 collegato direttamente tramite il Wi-Fi di MGU Store (mgu-uplink + mguInternet) o USB. Rilevamento automatico gateway dashcam, Touch + Rotella iDrive e player RTSP/MP4.",
+  "version": "2.2.0",
   "vendor": "custom",
   "loggingId": "OAA7",
+  "mguInternet": true,
   "iconGlyph": "dashcam_70mai",
   "signals": {
     "de.bmw.infotainment.vehicle.Vehicle2": {
@@ -31,11 +32,13 @@
   "settings": [
     {
       "key": "cameraIp",
-      "label": "Indirizzo IP 70mai A810",
+      "label": "Rete / IP 70mai (via MGU Store Wi-Fi)",
       "type": "choice",
-      "default": "192.168.0.1",
+      "default": "auto",
       "options": [
-        ["192.168.0.1", "Hotspot 70mai (192.168.0.1)"],
+        ["auto", "Auto (Gateway Wi-Fi di MGU Store)"],
+        ["192.168.0.1", "70mai Standard (192.168.0.1)"],
+        ["192.72.1.1", "70mai Novatek (192.72.1.1)"],
         ["192.168.1.1", "Alternativo (192.168.1.1)"],
         ["192.168.43.1", "Bridge / 4G Kit (192.168.43.1)"]
       ]
@@ -46,8 +49,8 @@
       "type": "choice",
       "default": "/livestream/12",
       "options": [
-        ["/livestream/12", "/livestream/12 (70mai principale)"],
-        ["/liveRTSP/av4", "/liveRTSP/av4 (preview fluida)"],
+        ["/livestream/12", "/livestream/12 (70mai 192.168.0.1)"],
+        ["/liveRTSP/av4", "/liveRTSP/av4 (70mai 192.72.1.1)"],
         ["/live", "/live (generico)"]
       ]
     },

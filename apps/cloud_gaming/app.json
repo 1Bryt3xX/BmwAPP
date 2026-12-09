@@ -5,6 +5,7 @@
   "version": "2.0.0",
   "vendor": "custom",
   "loggingId": "OAA5",
+  "mguInternet": true,
   "iconGlyph": "cloud_gaming",
   "signals": {
     "de.bmw.infotainment.vehicle.Vehicle2": {
