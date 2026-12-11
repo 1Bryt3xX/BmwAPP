@@ -37,11 +37,11 @@ var REMOTE_BROWSER_CONFIG = {
 
     // Siti rapidi apribili con un tocco dalla scheda "Siti Rapidi"
     BOOKMARKS: [
-        { id: 'airconsole', title: 'AirConsole TV', desc: 'Catalogo ufficiale AirConsole completo con QR reale', url: 'https://www.airconsole.com', accent: '#2fd27a' },
-        { id: 'google',     title: 'Google Web',    desc: 'Ricerca web completa e navigazione libera',           url: 'https://www.google.com',     accent: '#2a8cff' },
-        { id: 'youtube',    title: 'YouTube',       desc: 'Video e musica dal browser remoto',                  url: 'https://www.youtube.com',    accent: '#e1001a' },
-        { id: 'xbox',       title: 'Xbox Cloud',    desc: 'Portale web Xbox Cloud Gaming (xCloud)',             url: 'https://www.xbox.com/play',  accent: '#107c10' },
-        { id: 'geforce',    title: 'GeForce NOW',   desc: 'Streaming cloud PC dal browser Chromium',            url: 'https://play.geforcenow.com', accent: '#76b900' }
+        { id: 'airconsole', title: 'AirConsole TV (QR)', desc: 'Sessione TV diretta con codice/QR per collegare i telefoni', url: 'https://www.airconsole.com/play', accent: '#2fd27a' },
+        { id: 'golazo',     title: 'Golazo! Calcio',     desc: 'Avvia direttamente Golazo! Football su AirConsole',         url: 'https://www.airconsole.com/play/sports-games/golazo', accent: '#f5a623' },
+        { id: 'google',     title: 'Google Web',         desc: 'Ricerca web completa e navigazione libera',                 url: 'https://www.google.com',     accent: '#2a8cff' },
+        { id: 'youtube',    title: 'YouTube',            desc: 'Video e musica dal browser remoto',                        url: 'https://www.youtube.com',    accent: '#e1001a' },
+        { id: 'xbox',       title: 'Xbox Cloud',         desc: 'Portale web Xbox Cloud Gaming (xCloud)',                   url: 'https://www.xbox.com/play',  accent: '#107c10' }
     ]
 };
 

@@ -1,7 +1,7 @@
 {
   "id": "mgu-videodec",
   "kind": "tool",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "license": "GPL-3.0-or-later",
   "title": "MGU Video Decoder (RideTube base)",
   "description": "Servizio di decodifica video zero-copy basato su RideTube (ytdec hardware GPU Intel HD 505 + mgu-python MP4/RTSP demuxer) per BMW iDrive 7. Espone il socket /run/mgu-videodec/ctl.sock alle app e scrive nel video layer di mgu-render.",

@@ -12,30 +12,30 @@ module.exports = {
     BIND_HOST: process.env.BIND_HOST || '0.0.0.0',
     PORT: Number(process.env.PORT || 8765),
 
-    // Pagina iniziale aperta all'avvio del browser headless
-    START_URL: process.env.START_URL || 'https://www.airconsole.com',
+    // Pagina iniziale aperta all'avvio del browser headless (sessione TV diretta con codice/QR AirConsole)
+    START_URL: process.env.START_URL || 'https://www.airconsole.com/play',
 
     // Segnalibri rapidi richiamabili direttamente dalla barra/menu dell'app MGU
     BOOKMARKS: [
-        { id: 'airconsole', label: 'AirConsole TV', url: 'https://www.airconsole.com' },
+        { id: 'airconsole', label: 'AirConsole TV', url: 'https://www.airconsole.com/play' },
+        { id: 'golazo',     label: 'Golazo! Calcio', url: 'https://www.airconsole.com/play/sports-games/golazo' },
         { id: 'google',     label: 'Google Search', url: 'https://www.google.com' },
         { id: 'youtube',    label: 'YouTube',       url: 'https://www.youtube.com' },
         { id: 'xbox',       label: 'Xbox Cloud',    url: 'https://www.xbox.com/play' },
-        { id: 'geforce',    label: 'GeForce NOW',   url: 'https://play.geforcenow.com' },
     ],
 
-    // Viewport fisso identico all'area canvas dell'app iDrive 7 (1600 x 520)
+    // Viewport widescreen identico al rapporto 1600:520 dello schermo BMW iDrive 7
     VIEWPORT: {
-        width: 960,
-        height: 312,
+        width: 1280,
+        height: 416,
     },
 
-    // Parametri di default dello stream MJPEG (il client MGU puo' sovrascriverli via query ?fps=&q=&w=&h=)
+    // Parametri di default dello stream MJPEG (nitido per QR Code e testi su Codespaces / Hotspot)
     STREAM_DEFAULTS: {
-        fps: 12,          // FPS massimi inviati al client (es. 10-20 per Hotspot, 8-12 per Tailscale)
-        quality: 42,      // Qualita' JPEG 20..90 (55-65 = ottimo compromesso nitidezza / ~25-40 KB a frame)
-        width: 960,      // Larghezza JPEG inviata (scalata in hardware GPU a 1600x520 su MGU)
-        height: 312,      // Altezza JPEG inviata (mantiene rapporto 1600:520 = 3.0769)
+        fps: 18,
+        quality: 72,
+        width: 1280,
+        height: 416,
     },
 
     // Percorso eseguibile Chromium/Chrome (null = rilevamento automatico su Termux, Windows, Linux, macOS)

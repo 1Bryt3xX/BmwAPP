@@ -44,7 +44,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = '1.1.0'
+VERSION = '1.1.1'
 SELF_ID = 'mgu-videodec'
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1511,8 +1511,17 @@ class VideoDecDaemon:
                 f'Il video usa {codec_lbl} (4K HEVC/RTSP): installazione componente HEVC in corso tramite Wi-Fi MGU Store...'
             )
 
+        is_http_mjpeg = is_live and source.startswith(('http://', 'https://'))
         out_w, out_h = 960, 540
-        if info and info.get('w') and info.get('h'):
+        if is_http_mjpeg:
+            # Parse ?w= & ?h= from MJPEG stream URL (e.g. Cloud Browser 1600:520 ultrawide!) so it never stretches to 16:9!
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(source).query)
+            qw = int((qs.get('w') or [1200])[0] or 1200)
+            qh = int((qs.get('h') or [390])[0] or 390)
+            scale = min(1.0, 1280.0 / max(16, qw), 720.0 / max(16, qh))
+            out_w = max(16, int(round(qw * scale)) & ~1)
+            out_h = max(16, int(round(qh * scale)) & ~1)
+        elif info and info.get('w') and info.get('h'):
             iw, ih = info['w'], info['h']
             scale = min(1.0, 960.0 / iw, 540.0 / ih)
             out_w = max(16, int(iw * scale) & ~1)
@@ -1530,7 +1539,6 @@ class VideoDecDaemon:
                 self.codec = 'RTSP' if is_live else 'HEVC'
         self.broadcast()
 
-        is_http_mjpeg = is_live and source.startswith(('http://', 'https://'))
         args = [ff, '-nostdin', '-loglevel', 'error']
         pipe_proc = None
         if is_http_mjpeg:
@@ -1555,9 +1563,10 @@ class VideoDecDaemon:
             args += ['-re', '-i', source]
 
         target_fps = 24 if is_live else 24
+        scale_alg = 'bilinear' if is_http_mjpeg else 'fast_bilinear'
         args += [
             '-an',
-            '-vf', f'fps={target_fps},scale={out_w}:{out_h}:flags=fast_bilinear',
+            '-vf', f'fps={target_fps},scale={out_w}:{out_h}:flags={scale_alg}',
             '-pix_fmt', 'yuv420p',
             '-f', 'rawvideo',
             'pipe:1',

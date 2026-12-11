@@ -306,6 +306,8 @@ class BrowserHost extends EventEmitter {
             '--no-sandbox',
             '--disable-dev-shm-usage',
             '--disable-gpu-sandbox',
+            '--hide-scrollbars',
+            '--force-color-profile=srgb',
             'about:blank',
         ];
 

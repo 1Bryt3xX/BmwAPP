@@ -102,9 +102,9 @@ mgu.run({
         }
 
         function parseRes(str) {
-            var parts = String(str || '1200x390').split('x');
-            var rw = parseInt(parts[0], 10) || 1200;
-            var rh = parseInt(parts[1], 10) || 390;
+            var parts = String(str || '1280x416').split('x');
+            var rw = parseInt(parts[0], 10) || 1280;
+            var rh = parseInt(parts[1], 10) || 416;
             return { w: rw, h: rh };
         }
 
@@ -112,8 +112,8 @@ mgu.run({
         var decoder = new JpegStreamDecoder();
         var client = new MjpegClient({
             baseUrl: resolveBaseUrl(),
-            fps: parseInt(settings.get('streamFps'), 10) || 15,
-            quality: parseInt(settings.get('streamQuality'), 10) || 58,
+            fps: parseInt(settings.get('streamFps'), 10) || 18,
+            quality: parseInt(settings.get('streamQuality'), 10) || 72,
             width: res0.w,
             height: res0.h
         }, log);
@@ -161,8 +161,8 @@ mgu.run({
             var r = parseRes(settings.get('streamRes'));
             client.configure({
                 baseUrl: resolveBaseUrl(),
-                fps: parseInt(settings.get('streamFps'), 10) || 15,
-                quality: parseInt(settings.get('streamQuality'), 10) || 58,
+                fps: parseInt(settings.get('streamFps'), 10) || 18,
+                quality: parseInt(settings.get('streamQuality'), 10) || 72,
                 width: r.w,
                 height: r.h
             });
