@@ -14,7 +14,7 @@
 var REMOTE_BROWSER_CONFIG = {
     // ---> URL CLOUD (GitHub Codespaces o Oracle VPS gratis, es. 'https://nome-8765.app.github.dev') <---
     // Se impostato, l'auto si collega direttamente al browser nel cloud tramite il Wi-Fi di MGU Store!
-    CLOUD_URL: '',
+    CLOUD_URL: 'https://psychic-space-fortnight-7qrwg9r997w2p7w7-8765.app.github.dev/',
 
     // ---> INDIRIZZO IP PRINCIPALE E PORTA DEL SERVER LOCALE <---
     SERVER_HOST: '192.168.43.1',
