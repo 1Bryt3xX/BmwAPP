@@ -44,7 +44,7 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 SELF_ID = 'mgu-videodec'
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1095,6 +1095,118 @@ def run_download_ffmpeg_child(dst_tmp):
         return 1
 
 
+def _make_ssl_ctx(skip_time=False):
+    ctx = ssl.create_default_context(cafile=CA_FILE if os.path.isfile(CA_FILE) else None)
+    if skip_time:
+        ctx.verify_flags |= NO_CHECK_TIME
+    return ctx
+
+
+def run_stream_pipe_child(url):
+    """Executed as fetch_uid: streams raw HTTP/HTTPS MJPEG bytes to stdout for ffmpeg -f mpjpeg -i pipe:0."""
+    install_uplink_network()
+
+    def open_stream(skip_time):
+        req = urllib.request.Request(url, headers={'User-Agent': 'mgu-videodec/1.1'})
+        return urllib.request.urlopen(req, timeout=12, context=_make_ssl_ctx(skip_time))
+
+    try:
+        try:
+            resp = open_stream(False)
+        except ssl.SSLError as e:
+            msg = str(e)
+            if 'certificate is not yet valid' in msg or 'certificate has expired' in msg:
+                resp = open_stream(True)
+            else:
+                raise
+        with resp:
+            out = sys.stdout.buffer
+            while True:
+                chunk = resp.read(32768)
+                if not chunk:
+                    break
+                out.write(chunk)
+                out.flush()
+        return 0
+    except (OSError, BrokenPipeError, Exception):
+        return 1
+
+
+def run_http_relay_child():
+    """Persistent fetch_uid worker: relays JSON {id, method, url, body} HTTP/HTTPS requests over mgu-uplink."""
+    install_uplink_network()
+    conns = {}
+    ctx_cache = [None]
+
+    def get_ctx(skip_time=False):
+        if ctx_cache[0] is None or skip_time:
+            ctx_cache[0] = _make_ssl_ctx(skip_time)
+        return ctx_cache[0]
+
+    def do_req(req_obj):
+        u = urllib.parse.urlsplit(req_obj['url'])
+        key = (u.scheme, u.netloc)
+        method = req_obj.get('method', 'GET').upper()
+        path_q = (u.path or '/') + ('?' + u.query if u.query else '')
+        body = req_obj.get('body')
+        body_bytes = body.encode('utf-8') if isinstance(body, str) else None
+        headers = {'User-Agent': 'mgu-videodec/1.1', 'Connection': 'keep-alive'}
+        if body_bytes is not None:
+            headers['Content-Type'] = 'application/json'
+            headers['Content-Length'] = str(len(body_bytes))
+
+        for fresh in (False, True):
+            conn = None if fresh else conns.get(key)
+            if conn is None:
+                if u.scheme == 'https':
+                    conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=6, context=get_ctx())
+                else:
+                    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=6)
+                conns[key] = conn
+            try:
+                conn.request(method, path_q, body=body_bytes, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read(65536).decode('utf-8', errors='replace')
+                return {'status': resp.status, 'body': data}
+            except ssl.SSLError as se:
+                msg = str(se)
+                if 'certificate is not yet valid' in msg or 'certificate has expired' in msg:
+                    get_ctx(True)
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                conns.pop(key, None)
+                if fresh:
+                    raise
+            except (OSError, http.client.HTTPException):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                conns.pop(key, None)
+                if fresh:
+                    raise
+
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            req_obj = json.loads(line)
+        except ValueError:
+            continue
+        rid = req_obj.get('id')
+        try:
+            res = do_req(req_obj)
+            out = {'ev': 'http_res', 'id': rid, 'status': res['status'], 'body': res['body'], 'error': None}
+        except Exception as e:
+            out = {'ev': 'http_res', 'id': rid, 'status': 0, 'body': '', 'error': str(e)[:220]}
+        sys.stdout.write(json.dumps(out) + '\n')
+        sys.stdout.flush()
+    return 0
+
+
 # =====================================================================
 # 5. MAIN DAEMON & UNIX CONTROL SOCKET (/run/mgu-videodec/ctl.sock)
 # =====================================================================
@@ -1126,6 +1238,10 @@ class VideoDecDaemon:
         self.dl_pct = 0
         self.dl_error = None
         self.fetch_uid = None
+        self.pipe_proc = None
+        self.relay_proc = None
+        self.relay_lock = threading.Lock()
+        self.relay_pending = {}
 
     def find_ffmpeg(self):
         candidates = [
@@ -1181,27 +1297,30 @@ class VideoDecDaemon:
             self.session_id += 1
             self.stop_ev.set()
             proc = self.proc
+            pipe_proc = self.pipe_proc
             self.proc = None
+            self.pipe_proc = None
             self.playing = False
             self.paused = False
             self.backend = 'idle'
             self.fps = 0
 
-        if proc is not None:
-            try:
-                if proc.stdin:
-                    proc.stdin.write(b'quit\n')
-                    proc.stdin.flush()
-            except OSError:
-                pass
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.5)
-            except Exception:
+        for p in (pipe_proc, proc):
+            if p is not None:
                 try:
-                    proc.kill()
+                    if p is proc and p.stdin:
+                        p.stdin.write(b'quit\n')
+                        p.stdin.flush()
                 except OSError:
                     pass
+                try:
+                    p.terminate()
+                    p.wait(timeout=1.2)
+                except Exception:
+                    try:
+                        p.kill()
+                    except OSError:
+                        pass
         self.broadcast()
 
     def start_playback(self, source, is_live=False):
@@ -1411,15 +1530,31 @@ class VideoDecDaemon:
                 self.codec = 'RTSP' if is_live else 'HEVC'
         self.broadcast()
 
+        is_http_mjpeg = is_live and source.startswith(('http://', 'https://'))
         args = [ff, '-nostdin', '-loglevel', 'error']
-        if is_live:
+        pipe_proc = None
+        if is_http_mjpeg:
+            uid = self.fetch_uid or pick_fetch_uid()
+            def drop_privs():
+                if uid and hasattr(os, 'geteuid') and os.geteuid() == 0:
+                    os.setgroups([])
+                    os.setgid(uid)
+                    os.setuid(uid)
+            pipe_proc = subprocess.Popen(
+                [sys.executable, '-u', os.path.abspath(__file__), '--stream-pipe', source],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                preexec_fn=drop_privs if hasattr(os, 'geteuid') else None,
+            )
+            args += ['-f', 'mpjpeg', '-fflags', 'nobuffer', '-flags', 'low_delay', '-i', 'pipe:0']
+        elif is_live:
             args += ['-rtsp_transport', 'tcp', '-fflags', 'nobuffer', '-flags', 'low_delay', '-i', source]
         else:
             if start_ms > 0:
                 args += ['-ss', f'{start_ms / 1000.0:.2f}']
             args += ['-re', '-i', source]
 
-        target_fps = 20 if is_live else 24
+        target_fps = 24 if is_live else 24
         args += [
             '-an',
             '-vf', f'fps={target_fps},scale={out_w}:{out_h}:flags=fast_bilinear',
@@ -1428,13 +1563,24 @@ class VideoDecDaemon:
             'pipe:1',
         ]
 
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=mgvf.frame_size * 2)
+        proc = subprocess.Popen(
+            args,
+            stdin=pipe_proc.stdout if pipe_proc else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=mgvf.frame_size * 2,
+        )
+        if pipe_proc and pipe_proc.stdout:
+            pipe_proc.stdout.close()
         with self.lock:
             if self.session_id != sid:
                 proc.kill()
+                if pipe_proc:
+                    pipe_proc.kill()
                 mgvf.close()
                 return
             self.proc = proc
+            self.pipe_proc = pipe_proc
 
         frame_len = mgvf.frame_size
         frames_t = time.monotonic()
@@ -1664,6 +1810,8 @@ class VideoDecDaemon:
                         self.seek_to(req.get('ms') or 0)
                     elif op == 'install_hevc':
                         self.install_hevc_addon()
+                    elif op == 'http':
+                        self._relay_http(conn, req)
         except OSError:
             pass
         finally:
@@ -1672,6 +1820,57 @@ class VideoDecDaemon:
                 conn.close()
             except OSError:
                 pass
+
+    def _ensure_relay(self):
+        if self.relay_proc and self.relay_proc.poll() is None:
+            return self.relay_proc
+        uid = self.fetch_uid or pick_fetch_uid()
+        def drop_privs():
+            if uid and hasattr(os, 'geteuid') and os.geteuid() == 0:
+                os.setgroups([])
+                os.setgid(uid)
+                os.setuid(uid)
+        proc = subprocess.Popen(
+            [sys.executable, '-u', os.path.abspath(__file__), '--http-relay'],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            preexec_fn=drop_privs if hasattr(os, 'geteuid') else None,
+        )
+        self.relay_proc = proc
+
+        def reader():
+            for raw in iter(proc.stdout.readline, b''):
+                try:
+                    ev = json.loads(raw.decode('utf-8', errors='replace'))
+                except ValueError:
+                    continue
+                target_conn = self.relay_pending.pop(ev.get('id'), None)
+                if target_conn:
+                    try:
+                        target_conn.sendall((json.dumps(ev) + '\n').encode('utf-8'))
+                    except OSError:
+                        pass
+
+        threading.Thread(target=reader, daemon=True).start()
+        return proc
+
+    def _relay_http(self, conn, req):
+        rid = req.get('id')
+        with self.relay_lock:
+            proc = self._ensure_relay()
+            self.relay_pending[rid] = conn
+            try:
+                proc.stdin.write((json.dumps({
+                    'id': rid,
+                    'method': req.get('method', 'GET'),
+                    'url': req.get('url', ''),
+                    'body': req.get('body'),
+                }) + '\n').encode('utf-8'))
+                proc.stdin.flush()
+            except OSError:
+                self.relay_pending.pop(rid, None)
+                self.relay_proc = None
 
     def serve(self):
         os.makedirs(CACHE_DIR, exist_ok=True)
@@ -1741,4 +1940,8 @@ def stop_event_triggered(stop_ev, daemon, sid):
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--download-ffmpeg':
         sys.exit(run_download_ffmpeg_child(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == '--stream-pipe':
+        sys.exit(run_stream_pipe_child(sys.argv[2]))
+    if len(sys.argv) == 2 and sys.argv[1] == '--http-relay':
+        sys.exit(run_http_relay_child())
     VideoDecDaemon().serve()

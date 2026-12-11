@@ -9,6 +9,8 @@
  * - Riconnessione automatica e blocco sicurezza Parked-Only
  */
 
+var fs = require('fs');
+var path = require('path');
 var mgu = require('./kit/mgu');
 var canvasMod = require('./kit/canvas');
 var withAlpha = canvasMod.withAlpha;
@@ -24,6 +26,7 @@ var MjpegClient = require('./mjpeg_client').MjpegClient;
 var W = 1600;
 var H = 520;
 var IMG_ID = 1;
+var VID_ID = 2;
 var TABS = ['Browser', 'Siti Rapidi', 'Stato & Rete'];
 var ROTOR_MODES = [
     { id: 'focus',  label: 'Rotore: Focus',  desc: 'Ruota = Evidenzia link/bottoni  |  Frecce = Direzioni  |  OK = Invio' },
@@ -69,18 +72,33 @@ mgu.run({
             return settings.get('parkedOnly') !== false && parked.moving();
         }
 
-        function resolveHost() {
+        function readUplinkGateway() {
+            var paths = [path.join(ctx.dataDir || '', 'uplink.json'), '/run/mgu-uplink/lease.json'];
+            for (var i = 0; i < paths.length; i++) {
+                try {
+                    if (paths[i] && fs.existsSync(paths[i])) {
+                        var j = JSON.parse(fs.readFileSync(paths[i], 'utf8'));
+                        if (j && j.router) return j.router;
+                    }
+                } catch (e) {}
+            }
+            return null;
+        }
+
+        function resolveBaseUrl() {
             var target = settings.get('serverTarget') || 'auto';
-            if (target === 'pc') return '127.0.0.1';
-            if (target === 'hotspot') return CFG.PRESET_HOSTS.hotspot || '192.168.43.1';
-            if (target === 'tailscale') return CFG.TAILSCALE_HOST || CFG.SERVER_HOST;
-            if (target === 'config') return CFG.SERVER_HOST;
-            // 'auto': on PC / emu.js use 127.0.0.1; on Linux BMW MGU use CFG.SERVER_HOST
+            if (target === 'pc') return 'http://127.0.0.1:' + CFG.SERVER_PORT;
+            if (target === 'cloud') return CFG.CLOUD_URL || ('http://' + CFG.SERVER_HOST + ':' + CFG.SERVER_PORT);
+            if (target === 'hotspot') return 'http://' + (readUplinkGateway() || CFG.PRESET_HOSTS.hotspot || '192.168.43.1') + ':' + CFG.SERVER_PORT;
+            if (target === 'tailscale') return 'http://' + (CFG.TAILSCALE_HOST || CFG.SERVER_HOST) + ':' + CFG.SERVER_PORT;
+            if (target === 'config') return 'http://' + CFG.SERVER_HOST + ':' + CFG.SERVER_PORT;
+            // 'auto': su PC / emu.js usa 127.0.0.1; su BMW usa CLOUD_URL se configurato, altrimenti gateway MGU Store
             if (process.platform === 'win32' || process.platform === 'darwin' || process.env.MGU_EMU === '1' ||
                 (process.env.MGU_RENDERD_SOCKET && process.env.MGU_RENDERD_SOCKET.indexOf('/run/') !== 0)) {
-                return '127.0.0.1';
+                return 'http://127.0.0.1:' + CFG.SERVER_PORT;
             }
-            return CFG.SERVER_HOST;
+            if (CFG.CLOUD_URL && String(CFG.CLOUD_URL).trim()) return String(CFG.CLOUD_URL).trim();
+            return 'http://' + (readUplinkGateway() || CFG.SERVER_HOST) + ':' + CFG.SERVER_PORT;
         }
 
         function parseRes(str) {
@@ -93,8 +111,7 @@ mgu.run({
         var res0 = parseRes(settings.get('streamRes'));
         var decoder = new JpegStreamDecoder();
         var client = new MjpegClient({
-            host: resolveHost(),
-            port: CFG.SERVER_PORT,
+            baseUrl: resolveBaseUrl(),
             fps: parseInt(settings.get('streamFps'), 10) || 15,
             quality: parseInt(settings.get('streamQuality'), 10) || 58,
             width: res0.w,
@@ -104,17 +121,46 @@ mgu.run({
         var activeTab = 0;
         var rotorModeIdx = 0;
         var hasFrame = false;
+        var videoLayerReady = false;
+        var currentShmIno = null;
         var frameW = 0;
         var frameH = 0;
         var decodeMs = 0;
         var lastTouchHandled = 0;
         var lastTouchIndicator = null;
 
+        function getGpu() {
+            return (ctx.display && ctx.display.gpu && ctx.display.gpu.native) ? ctx.display.gpu : null;
+        }
+
+        function syncVideoLayer() {
+            var g = getGpu();
+            var want = activeTab === 0 && !isDriving() && client.zeroCopyActive;
+            var curIno = null;
+            var shm = client.shmPath || '/dev/shm/mgu-video-dashcam';
+            if (want) {
+                try {
+                    var st = fs.statSync(shm);
+                    if (st.isFile() && st.size >= 64) curIno = st.ino + ':' + shm;
+                } catch (e) { curIno = null; }
+            }
+            if (g) {
+                if (!curIno || curIno !== currentShmIno) g.dropVideo(VID_ID);
+                if (curIno) g.video(VID_ID, shm);
+            }
+            currentShmIno = curIno;
+            videoLayerReady = !!(curIno && g);
+        }
+
+        var syncTimer = setInterval(function () {
+            try { syncVideoLayer(); } catch (e) {}
+        }, 250);
+        if (syncTimer.unref) syncTimer.unref();
+
         function syncSettings() {
             var r = parseRes(settings.get('streamRes'));
             client.configure({
-                host: resolveHost(),
-                port: CFG.SERVER_PORT,
+                baseUrl: resolveBaseUrl(),
                 fps: parseInt(settings.get('streamFps'), 10) || 15,
                 quality: parseInt(settings.get('streamQuality'), 10) || 58,
                 width: r.w,
@@ -130,6 +176,7 @@ mgu.run({
         client.start();
 
         process.on('exit', function () {
+            clearInterval(syncTimer);
             client.destroy();
         });
 
@@ -273,28 +320,35 @@ mgu.run({
             var col = client.state === 'CONNECTING' ? '#2a8cff' : t.warn;
 
             cv.text(title, W / 2, yTop + 105, 30, col, { align: 'center', font: 'bold' });
-            cv.text('Target attivo: http://' + client.host + ':' + client.port + '/stream.mjpg', W / 2, yTop + 152, 24, '#ffffff', { align: 'center', font: 'bold' });
+            cv.text('Target attivo: ' + client.baseUrl + '/stream.mjpg', W / 2, yTop + 152, 22, '#ffffff', { align: 'center', font: 'bold' });
 
             if (client.lastError) {
                 cv.text('Dettaglio: ' + client.lastError + '  (Tentativi riconnessione: ' + client.reconnects + ')', W / 2, yTop + 194, 19, t.dim, { align: 'center' });
             } else {
-                cv.text('Riconnessione automatica attiva se cade il segnale Wi-Fi / Tailscale', W / 2, yTop + 194, 19, t.dim, { align: 'center' });
+                cv.text('Riconnessione automatica attiva tramite MGU Store Wi-Fi (mgu-videodec)', W / 2, yTop + 194, 19, t.dim, { align: 'center' });
             }
 
             // Quick instructions box
-            var bx = 190, by = yTop + 232, bw = 1220, bh = 210;
+            var bx = 160, by = yTop + 232, bw = 1280, bh = 210;
             cv.roundRect(bx, by, bw, bh, 12, withAlpha('#000000', 0.35));
-            cv.text('1. Test su PC Windows (emu.js :8077): avvia  node host-server/server.js  sul PC', bx + 32, by + 48, 20, t.text);
-            cv.text('2. Smartphone Android (Termux + Hotspot): avvia  sh start-termux.sh  (IP tipico 192.168.43.1:8765)', bx + 32, by + 94, 20, t.text);
-            cv.text('3. Secondo Telefono a Casa (Tailscale): imposta TAILSCALE_HOST in apps/cloud_gaming/config.js', bx + 32, by + 140, 20, t.text);
-            cv.text('Suggerimento: puoi cambiare Host (Auto / Hotspot / Tailscale / PC) anche dal tasto Settings!', bx + 32, by + 184, 18, t.accent2, { font: 'bold' });
+            cv.text('1. GitHub Codespaces (Gratis, 0 PC/Termux): avvia il Codespace dal telefono e metti URL in config.js (CLOUD_URL)', bx + 28, by + 48, 19, t.text);
+            cv.text('2. Su BMW: attiva l\'hotspot normale del telefono in MGU Store -> Impostazioni -> Wi-Fi', bx + 28, by + 94, 19, t.text);
+            cv.text('3. Strumento mgu-videodec: ' + (client.ctlConnected ? (client.hevcReady ? 'ATTIVO GPU + HTTPS' : 'ATTIVO (scarico modulo streaming...)') : 'in attesa avvio servizio'), bx + 28, by + 140, 19, '#2fd27a');
+            cv.text('Test locale PC: node host-server/server.js  |  Cambia Target dal tasto Settings!', bx + 28, by + 184, 18, t.accent2, { font: 'bold' });
         }
 
         function drawBrowserTab(cv, t) {
             viewBox = cv.chrome ? { x: 12, y: 38, w: 1576, h: 482 } : { x: 0, y: 38, w: W, h: H - 38 };
 
-            if (hasFrame && (client.state === 'STREAMING' || client.framesReceived > 0)) {
-                cv.image(IMG_ID, viewBox.x, viewBox.y, viewBox.w, viewBox.h);
+            if (videoLayerReady || (hasFrame && (client.state === 'STREAMING' || client.framesReceived > 0))) {
+                if (videoLayerReady) {
+                    var g = getGpu();
+                    if (g) g.video(VID_ID, client.shmPath || '/dev/shm/mgu-video-dashcam');
+                    cv.fillRect(viewBox.x, viewBox.y, viewBox.w, viewBox.h, '#000000');
+                    cv.video(VID_ID, viewBox.x, viewBox.y, viewBox.w, viewBox.h, 0);
+                } else {
+                    cv.image(IMG_ID, viewBox.x, viewBox.y, viewBox.w, viewBox.h);
+                }
 
                 // Subtle touch ripple feedback (fades in 280 ms)
                 if (lastTouchIndicator) {
@@ -435,7 +489,7 @@ mgu.run({
             var moving = isDriving();
             client.setPaused(moving);
 
-            if (!moving) {
+            if (!moving && !client.zeroCopyActive) {
                 var jpeg = client.consumeJpeg();
                 if (jpeg) {
                     var t0 = Date.now();

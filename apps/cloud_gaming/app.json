@@ -1,8 +1,8 @@
 {
   "id": "cloud_gaming",
   "title": "Cloud Browser",
-  "description": "Browser Remoto Headless (AirConsole ufficiale, Cloud Gaming & Web) per BMW iDrive 7. Streaming MJPEG leggero da Android Termux (Hotspot / Tailscale) o PC con viewport 1600x520, touch proporzionale e controllo completo da rotore iDrive.",
-  "version": "2.0.0",
+  "description": "Browser Remoto Headless (AirConsole ufficiale, Cloud Gaming & Web) per BMW iDrive 7 su base RideTube: si collega a GitHub Codespaces / Cloud VPS (o Hotspot) tramite mgu-videodec + Video Layer GPU mgu-render.",
+  "version": "2.1.0",
   "vendor": "custom",
   "loggingId": "OAA5",
   "mguInternet": true,
@@ -37,9 +37,10 @@
       "type": "choice",
       "default": "auto",
       "options": [
-        ["auto", "Auto (config.js su BMW / 127.0.0.1 su emu.js)"],
+        ["auto", "Auto (Cloud URL / Hotspot MGU / PC)"],
+        ["cloud", "Cloud VPS / GitHub Codespaces (CLOUD_URL)"],
+        ["hotspot", "Hotspot / Lease Wi-Fi MGU Store"],
         ["config", "Forza SERVER_HOST di config.js"],
-        ["hotspot", "Hotspot Android (192.168.43.1)"],
         ["tailscale", "Tailscale Casa (TAILSCALE_HOST in config.js)"],
         ["pc", "PC Locale (127.0.0.1)"]
       ]
