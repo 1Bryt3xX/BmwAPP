@@ -26,16 +26,16 @@ module.exports = {
 
     // Viewport fisso identico all'area canvas dell'app iDrive 7 (1600 x 520)
     VIEWPORT: {
-        width: 1600,
-        height: 520,
+        width: 960,
+        height: 312,
     },
 
     // Parametri di default dello stream MJPEG (il client MGU puo' sovrascriverli via query ?fps=&q=&w=&h=)
     STREAM_DEFAULTS: {
-        fps: 15,          // FPS massimi inviati al client (es. 10-20 per Hotspot, 8-12 per Tailscale)
-        quality: 58,      // Qualita' JPEG 20..90 (55-65 = ottimo compromesso nitidezza / ~25-40 KB a frame)
-        width: 1200,      // Larghezza JPEG inviata (scalata in hardware GPU a 1600x520 su MGU)
-        height: 390,      // Altezza JPEG inviata (mantiene rapporto 1600:520 = 3.0769)
+        fps: 12,          // FPS massimi inviati al client (es. 10-20 per Hotspot, 8-12 per Tailscale)
+        quality: 42,      // Qualita' JPEG 20..90 (55-65 = ottimo compromesso nitidezza / ~25-40 KB a frame)
+        width: 960,      // Larghezza JPEG inviata (scalata in hardware GPU a 1600x520 su MGU)
+        height: 312,      // Altezza JPEG inviata (mantiene rapporto 1600:520 = 3.0769)
     },
 
     // Percorso eseguibile Chromium/Chrome (null = rilevamento automatico su Termux, Windows, Linux, macOS)
