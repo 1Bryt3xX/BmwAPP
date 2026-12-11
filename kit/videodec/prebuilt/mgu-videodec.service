@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=mgu-videodec: Video decoder daemon on RideTube base (ytdec GPU + MP4/HEVC/RTSP demuxer)
+RequiresMountsFor=/var/opt
+After=local-fs.target
+
+[Service]
+User=root
+SupplementaryGroups=video tm_oap_app
+ExecStartPre=-/bin/sh -c 'mkdir -p /var/opt/mgu-videodec/cache /var/opt/mgu-videodec/log /var/opt/mgu-videodec/state && chmod 0755 /var/opt/mgu-videodec && chmod 0755 /var/opt/mgu-videodec/cache && chmod 0700 /var/opt/mgu-videodec/state'
+ExecStartPre=-/bin/sh -c 'mkdir -p /run/mgu-videodec-media && { grep -q " /run/mgu-videodec-media tmpfs " /proc/mounts || mount -t tmpfs -o size=128m,mode=0755,nosuid,nodev,noexec tmpfs /run/mgu-videodec-media; }'
+ExecStopPost=-/bin/sh -c 'umount /run/mgu-videodec-media 2>/dev/null; rmdir /run/mgu-videodec-media 2>/dev/null; true'
+ExecStart=/var/opt/mgu-python/current/bin/python3 -u /var/opt/mgu-videodec/current/videodecd.py
+RuntimeDirectory=mgu-videodec
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+LimitCORE=1
+
+[Install]
+WantedBy=multi-user.target

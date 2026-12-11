@@ -1,13 +1,16 @@
 'use strict';
 /**
- * apps/dashcam_70mai/main.js - Client Nativo 70mai A810 tramite Wi-Fi di MGU Store (v2.2.0, Node 8 stretto).
+ * apps/dashcam_70mai/main.js - Client Nativo 70mai A810 su base RideTube (v2.4.0, Node 8 stretto).
  *
- * Come comunica con la dashcam in auto:
- *   - Sfrutta direttamente la connessione Wi-Fi gestita da MGU Store ("mgu-uplink" + "mguInternet": true).
- *   - Basta connettere MGU Store (Impostazioni -> Wi-Fi dentro MGU Store) all'hotspot Wi-Fi della 70mai A810!
- *   - Rileva automaticamente il gateway assegnato a MGU Store (es. 192.168.0.1 o 192.72.1.1) oppure legge da USB.
+ * Architettura identica a RideTube:
+ *   - Comunica con la 70mai A810 tramite il Wi-Fi di MGU Store (`mgu-uplink` + `mguInternet: true`) o USB.
+ *   - Riproduce i video tramite lo strumento nativo `mgu-videodec` (`/run/mgu-videodec/ctl.sock`):
+ *       * H.264 MP4 -> decodifica hardware GPU Intel HD 505 con `ytdec` di RideTube (`/dev/shm/mgu-video-ridetube`)
+ *       * 4K H.265 (HEVC) MP4 & Live RTSP -> buffer MGVF zero-copy (`/dev/shm/mgu-video-dashcam`)
+ *   - Visualizzazione zero-copy a 60 fps sul Video Layer di `mgu-render/1` (`gpu.video` + `cv.video`).
  */
 
+var fs = require('fs');
 var mgu = require('./kit/mgu');
 var canvasMod = require('./kit/canvas');
 var withAlpha = canvasMod.withAlpha;
@@ -20,7 +23,9 @@ var VideoPlayer = require('./video_player');
 
 var W = 1600;
 var H = 520;
-var IMG_ID = 1;
+var VID_ID = 1;
+var PC_IMG_ID = 2;
+
 var TABS = ['Live & Player', 'Archivio Video', 'Diagnostica'];
 var FILTERS = [
     { id: 'all',     label: 'Tutti' },
@@ -37,6 +42,13 @@ function trimStr(s, maxLen) {
     return str.slice(0, Math.max(1, maxLen - 3)) + '...';
 }
 
+function fmtTimeMs(ms) {
+    var sec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+
 mgu.run({
     start: function (ctx) {
         var ui = ctx.ui;
@@ -49,23 +61,71 @@ mgu.run({
             return settings.get('parkedOnly') !== false && parked.moving();
         }
 
-        /* ---------- Sottosistemi 70mai & Decoder ---------- */
+        /* ---------- Sottosistemi 70mai & Strumento mgu-videodec ---------- */
         var api = new MaiA810Client(ctx, log);
-        var player = new VideoPlayer(log, ctx.dataDir);
+        var player = new VideoPlayer(log);
 
         var activeTab = 0;
         var filterIdx = 0;
         var listScrollRow = 0;
         var selectedClipId = null;
-        var hasVideoFrame = false;
+        var hasPcFrame = false;
+        var videoLayerReady = false;
+        var currentShmIno = null;
+        var currentShmPath = null;
         var actionNotice = null;
+
+        function getGpu() {
+            return (ctx.display && ctx.display.gpu && ctx.display.gpu.native) ? ctx.display.gpu : null;
+        }
+
+        /* ---------- Sincronizzazione Zero-Copy Video Layer (come RideTube sync()) ---------- */
+        function syncVideoLayer() {
+            var g = getGpu();
+            var want = activeTab === 0 && !isDriving() &&
+                       (player.state === 'PLAYING' || player.state === 'PAUSED' || player.state === 'STARTING');
+            var curIno = null;
+            var shm = player.shmPath || '/dev/shm/mgu-video-ridetube';
+
+            if (want && player.toolConnected) {
+                try {
+                    var st = fs.statSync(shm);
+                    if (st.isFile() && st.size >= 64) {
+                        curIno = st.ino + ':' + shm;
+                    }
+                } catch (e) {
+                    curIno = null;
+                }
+            }
+
+            if (g) {
+                if (!curIno || curIno !== currentShmIno || shm !== currentShmPath) {
+                    g.dropVideo(VID_ID);
+                }
+                if (curIno) {
+                    g.video(VID_ID, shm);
+                }
+            }
+
+            currentShmIno = curIno;
+            currentShmPath = shm;
+            var readyNow = !!(curIno && g);
+            if (readyNow !== videoLayerReady) {
+                videoLayerReady = readyNow;
+                render();
+            }
+        }
+
+        var syncTimer = setInterval(function () {
+            try { syncVideoLayer(); } catch (e) {}
+        }, 200);
+        if (syncTimer.unref) syncTimer.unref();
 
         function syncSettings() {
             api.setConfig(
                 settings.get('cameraIp') || 'auto',
                 settings.get('rtspPath') || '/livestream/12'
             );
-            player.setResolution(settings.get('videoRes') || '960x540');
             var aspect = settings.get('aspectMode') || '16:9';
             ui.text('BTN_ASPECT', aspect === 'wide' ? 'Formato: Wide' : 'Formato: 16:9');
         }
@@ -80,13 +140,25 @@ mgu.run({
             }
         });
 
-        player.onFrame = function (rgbaBuf, w, h) {
-            setImage(IMG_ID, w, h, rgbaBuf);
-            hasVideoFrame = true;
+        player.onState = function () {
+            syncVideoLayer();
+            if (player.state === 'PLAYING' || player.state === 'PAUSED' || player.state === 'STARTING') {
+                ui.text('BTN_PLAY', 'Stop Video');
+            } else {
+                ui.text('BTN_PLAY', 'Live / Play');
+            }
+            render();
+        };
+
+        player.onPcFrame = function (rgbaBuf, w, h) {
+            setImage(PC_IMG_ID, w, h, rgbaBuf);
+            hasPcFrame = true;
+            render();
         };
 
         process.on('exit', function () {
-            player.stop();
+            clearInterval(syncTimer);
+            player.close();
         });
 
         /* ---------- Azioni Interattive (Touch & Rotella iDrive) ---------- */
@@ -109,25 +181,31 @@ mgu.run({
             });
         }
 
+        function stopVideo() {
+            player.stop();
+            hasPcFrame = false;
+            syncVideoLayer();
+            ui.text('BTN_PLAY', 'Live / Play');
+            render();
+        }
+
         function toggleLiveOrStop() {
             if (isDriving()) return;
-            if (player.state === 'PLAYING' || player.state === 'STARTING') {
-                player.stop();
-                hasVideoFrame = false;
-                ui.text('BTN_PLAY', 'Live / Play');
+            if (player.state === 'PLAYING' || player.state === 'PAUSED' || player.state === 'STARTING') {
+                stopVideo();
             } else {
-                hasVideoFrame = false;
+                hasPcFrame = false;
                 activeTab = 0;
                 player.play(api.getLiveRtspUrl(), true, 'LIVE RTSP ' + api.ip);
                 ui.text('BTN_PLAY', 'Stop Video');
+                render();
             }
-            render();
         }
 
         function playClip(clip) {
             if (!clip || isDriving()) return;
             selectedClipId = clip.id;
-            hasVideoFrame = false;
+            hasPcFrame = false;
             activeTab = 0;
             player.play(clip.url, false, clip.filename);
             ui.text('BTN_PLAY', 'Stop Video');
@@ -144,8 +222,7 @@ mgu.run({
             var cur = api.rtspPath || settings.get('rtspPath') || '/livestream/12';
             var idx = (RTSP_PRESETS.indexOf(cur) + 1) % RTSP_PRESETS.length;
             settings.set('rtspPath', RTSP_PRESETS[idx]);
-            if (player.state === 'PLAYING' && player.isLive) {
-                hasVideoFrame = false;
+            if ((player.state === 'PLAYING' || player.state === 'STARTING') && player.isLive) {
                 player.play(api.getLiveRtspUrl(), true, 'LIVE RTSP ' + api.ip);
             }
             render();
@@ -157,20 +234,11 @@ mgu.run({
             settings.set('cameraIp', IP_PRESETS[idx]);
         }
 
-        function triggerDecoderInstall() {
+        function triggerHevcInstall() {
             if (player.installing) return;
-            actionNotice = 'Download decoder statico MGU avviato...';
+            actionNotice = 'Richiesta download modulo 4K HEVC/RTSP inviata a mgu-videodec...';
+            player.installHevcAddon();
             render();
-            player.installDecoder(function (pct, msg) {
-                actionNotice = msg;
-                render();
-            }).then(function () {
-                actionNotice = 'Decoder MGU installato per sempre! Ora puoi collegarti alla 70mai.';
-                render();
-            }).catch(function (err) {
-                actionNotice = 'Errore download: ' + err.message;
-                render();
-            });
         }
 
         function saveCurrentClip() {
@@ -198,11 +266,24 @@ mgu.run({
             });
         }
 
-        /* ---------- Navigazione Nativa mgu-render/1 (Tab, Scroll, Barra) ---------- */
+        /* ---------- Navigazione Nativa mgu-render/1 (Tab, Scroll, Back, Barra) ---------- */
         ctx.onTab(function (idx) {
             activeTab = idx;
+            syncVideoLayer();
             render();
         });
+
+        if (ctx.onBack) {
+            ctx.onBack(function () {
+                if (activeTab === 0 && (player.state === 'PLAYING' || player.state === 'PAUSED' || player.state === 'STARTING')) {
+                    stopVideo();
+                    if (!player.isLive && api.clips.length) activeTab = 1;
+                    render();
+                    return true;
+                }
+                return false;
+            });
+        }
 
         ctx.onScroll(function (dy) {
             if (activeTab !== 1) return false;
@@ -227,12 +308,12 @@ mgu.run({
         function drawInteractiveBtn(cv, t, x, y, w, h, label, key, onPress, opts) {
             var o = opts || {};
             var accent = o.color || t.accent;
-            var bg = o.primary ? withAlpha(accent, 0.86) : (o.active ? withAlpha(accent, 0.28) : withAlpha('#ffffff', 0.07));
+            var bg = o.primary ? withAlpha(accent, 0.86) : (o.active ? withAlpha(accent, 0.28) : withAlpha('#ffffff', 0.08));
             var border = o.primary ? '#ffffff' : (o.active ? accent : withAlpha('#ffffff', 0.22));
 
             cv.roundRect(x, y, w, h, h / 2, bg);
             cv.strokeRoundRect(x, y, w, h, h / 2, o.active || o.primary ? 2 : 1.5, border);
-            cv.text(label, x + w / 2, y + h / 2 + Math.round(h * 0.14), Math.round(h * 0.38), '#ffffff', {
+            cv.text(label, x + w / 2, y + h / 2 + Math.round(h * 0.14), Math.round(h * 0.36), '#ffffff', {
                 align: 'center',
                 font: 'bold'
             });
@@ -240,120 +321,175 @@ mgu.run({
         }
 
         function statusBadge(t) {
-            if (player.state === 'PLAYING') return { text: (player.isLive ? 'LIVE ' : 'VIDEO ') + player.fps + ' FPS', color: '#2fd27a' };
-            if (api.status === 'CONNECTED_WIFI') return { text: 'UPLINK A810 OK', color: '#2fd27a' };
+            if (player.state === 'PLAYING') {
+                var hw = player.backend === 'ytdec-gpu' ? 'GPU ' : '';
+                return { text: hw + (player.fps ? (player.fps + ' FPS') : 'PLAY'), color: '#2fd27a' };
+            }
+            if (player.state === 'PAUSED') return { text: 'IN PAUSA', color: '#f5a623' };
+            if (api.status === 'CONNECTED_WIFI') return { text: 'WIFI 70MAI OK', color: '#2fd27a' };
             if (api.status === 'CONNECTED_USB') return { text: 'USB SD OK', color: '#2a8cff' };
-            if (api.status === 'AUTH_REQUIRED') return { text: 'CONFERMA SU CAM', color: '#f5a623' };
             if (api.status === 'PROBING') return { text: 'SCANSIONE...', color: '#2a8cff' };
-            return { text: api.uplink && api.uplink.found ? 'WIFI STORE ATTIVO' : 'NO WIFI STORE', color: t.crit };
+            return { text: player.toolConnected ? 'VIDEODEC OK' : 'AVVIA STRUMENTO', color: player.toolConnected ? '#2a8cff' : t.warn };
+        }
+
+        function drawVideoSurface(cv, x, y, w, h, radius) {
+            cv.roundRect(x, y, w, h, radius || 0, '#000000');
+            if (videoLayerReady) {
+                var g = getGpu();
+                if (g && currentShmPath) g.video(VID_ID, currentShmPath);
+                cv.video(VID_ID, x, y, w, h, radius || 0);
+            } else if (hasPcFrame) {
+                cv.image(PC_IMG_ID, x, y, w, h);
+            } else {
+                cv.text(
+                    player.state === 'STARTING' ? 'apertura stream video GPU...' : 'In attesa del primo fotogramma...',
+                    x + w / 2,
+                    y + h / 2 + 8,
+                    22,
+                    '#cccccc',
+                    { align: 'center', font: 'bold' }
+                );
+            }
         }
 
         /* ==========================================================================
-         * SCHEDA 1: LIVE & PLAYER (1600x520 via MGU Store Wi-Fi Uplink)
+         * SCHEDA 1: LIVE & PLAYER (Zero-Copy GPU Video Layer su base RideTube)
          * ========================================================================== */
         function drawLiveTab(cv, t) {
-            var isStreaming = hasVideoFrame && (player.state === 'PLAYING' || player.state === 'STARTING');
+            var activeSession = (player.state === 'PLAYING' || player.state === 'PAUSED' || player.state === 'STARTING');
 
-            if (isStreaming) {
+            if (activeSession) {
                 var aspect = settings.get('aspectMode') || '16:9';
                 var areaX = 24, areaY = 44, areaW = 1552, areaH = 464;
 
                 if (aspect === 'wide') {
-                    cv.image(IMG_ID, areaX, areaY, areaW, areaH);
-                    cv.roundRect(40, 56, 260, 40, 20, withAlpha('#000000', 0.72));
-                    cv.circle(62, 76, 6, '#ef4444');
-                    cv.text(trimStr(player.sourceLabel, 18) + ' (' + player.fps + ' fps)', 78, 82, 15, '#ffffff', { font: 'bold' });
+                    drawVideoSurface(cv, areaX, areaY, areaW, areaH, 10);
 
-                    drawInteractiveBtn(cv, t, 1210, 56, 170, 40, '16:9 Originale', 'vid_aspect', toggleAspectMode, { active: true });
-                    drawInteractiveBtn(cv, t, 1392, 56, 168, 40, 'STOP VIDEO', 'vid_stop', toggleLiveOrStop, { primary: true, color: '#e1001a' });
+                    // HUD flottante minimale sopra il video
+                    cv.roundRect(40, 56, 420, 40, 20, withAlpha('#000000', 0.72));
+                    cv.circle(62, 76, 6, player.state === 'PAUSED' ? '#f5a623' : '#2fd27a');
+                    var hudLbl = trimStr(player.sourceLabel, 24) + (player.isLive ? ' (LIVE)' : ('  ' + fmtTimeMs(player.posMs) + '/' + fmtTimeMs(player.durationMs)));
+                    cv.text(hudLbl, 78, 82, 15, '#ffffff', { font: 'bold' });
+
+                    if (!player.isLive) {
+                        drawInteractiveBtn(cv, t, 910, 56, 90, 40, '-10s', 'w_rew', function () { player.seekDelta(-10000); });
+                        drawInteractiveBtn(cv, t, 1010, 56, 110, 40, player.state === 'PAUSED' ? 'PLAY' : 'PAUSA', 'w_pause', function () { player.togglePause(); });
+                        drawInteractiveBtn(cv, t, 1130, 56, 90, 40, '+10s', 'w_fwd', function () { player.seekDelta(10000); });
+                    }
+                    drawInteractiveBtn(cv, t, 1234, 56, 150, 40, '16:9 Pannello', 'vid_aspect', toggleAspectMode, { active: true });
+                    drawInteractiveBtn(cv, t, 1396, 56, 164, 40, 'CHIUDI', 'vid_stop', stopVideo, { primary: true, color: '#e1001a' });
                 } else {
                     var vh = areaH;
-                    var vw = Math.round(vh * (player.w / Math.max(1, player.h)));
-                    if (vw > 1060) vw = 1060;
-                    cv.roundRect(areaX, areaY, vw, vh, 12, '#000000');
-                    cv.image(IMG_ID, areaX, areaY, vw, vh);
+                    var vw = 980;
+                    drawVideoSurface(cv, areaX, areaY, vw, vh, 12);
                     cv.strokeRoundRect(areaX, areaY, vw, vh, 12, 1.5, withAlpha('#ffffff', 0.18));
 
                     var sideX = areaX + vw + 20;
                     var sideW = areaX + areaW - sideX;
-                    G.panel(cv, t, sideX, areaY, sideW, vh, player.isLive ? 'Diretta 70mai A810' : 'Riproduzione Clip');
+                    G.panel(cv, t, sideX, areaY, sideW, vh, player.isLive ? 'Diretta RTSP 70mai' : 'Player GPU RideTube');
 
-                    cv.circle(sideX + 30, areaY + 84, 7, '#2fd27a');
-                    cv.text(trimStr(player.sourceLabel, 34), sideX + 48, areaY + 90, 19, '#ffffff', { font: 'bold' });
-                    cv.text('Risoluzione: ' + player.w + 'x' + player.h + '  |  Frame rate: ' + player.fps + ' FPS', sideX + 24, areaY + 124, 16, t.dim);
+                    cv.circle(sideX + 28, areaY + 80, 7, player.state === 'PAUSED' ? '#f5a623' : '#2fd27a');
+                    cv.text(trimStr(player.sourceLabel, 34), sideX + 46, areaY + 86, 19, '#ffffff', { font: 'bold' });
+
+                    var decInfo = (player.backend === 'ytdec-gpu' ? 'GPU Hardware (ytdec)' : 'Zero-Copy MGVF') +
+                                  (player.codec ? (' • ' + player.codec.toUpperCase()) : '') +
+                                  (player.fps ? (' • ' + player.fps + ' FPS') : '');
+                    cv.text(decInfo, sideX + 24, areaY + 116, 15, t.dim, { font: 'bold' });
 
                     var bw = sideW - 48;
-                    drawInteractiveBtn(cv, t, sideX + 24, areaY + 162, bw, 52, 'FERMA STREAMING (STOP)', 'live_stop', toggleLiveOrStop, {
+
+                    if (!player.isLive) {
+                        // Barra di avanzamento video
+                        var prog = player.durationMs > 0 ? Math.min(1, player.posMs / player.durationMs) : 0;
+                        cv.roundRect(sideX + 24, areaY + 138, bw, 10, 5, withAlpha('#ffffff', 0.14));
+                        if (prog > 0) {
+                            cv.roundRect(sideX + 24, areaY + 138, Math.max(10, Math.round(bw * prog)), 10, 5, t.accent);
+                        }
+                        cv.text(fmtTimeMs(player.posMs), sideX + 24, areaY + 168, 15, '#ffffff', { font: 'bold' });
+                        cv.text(fmtTimeMs(player.durationMs), sideX + 24 + bw, areaY + 168, 15, t.dim, { align: 'right', font: 'bold' });
+
+                        var third = Math.floor((bw - 20) / 3);
+                        drawInteractiveBtn(cv, t, sideX + 24, areaY + 186, third, 48, '<< -10s', 'p_rew', function () { player.seekDelta(-10000); });
+                        drawInteractiveBtn(cv, t, sideX + 24 + third + 10, areaY + 186, third, 48, player.state === 'PAUSED' ? 'RIPRENDI' : 'PAUSA', 'p_pause', function () { player.togglePause(); }, { active: true });
+                        drawInteractiveBtn(cv, t, sideX + 24 + (third + 10) * 2, areaY + 186, third, 48, '+10s >>', 'p_fwd', function () { player.seekDelta(10000); });
+                    } else {
+                        drawInteractiveBtn(cv, t, sideX + 24, areaY + 166, bw, 48, 'Cambia Canale RTSP (' + api.rtspPath + ')', 'live_rtsp', cycleRtspPreset);
+                    }
+
+                    drawInteractiveBtn(cv, t, sideX + 24, areaY + 252, bw, 48, 'Schermo Intero (Wide)', 'live_wide', toggleAspectMode);
+                    drawInteractiveBtn(cv, t, sideX + 24, areaY + 314, bw, 48, 'Archivio Registrazioni (' + api.clips.length + ')', 'live_arch', function () {
+                        activeTab = 1;
+                        syncVideoLayer();
+                        render();
+                    });
+                    drawInteractiveBtn(cv, t, sideX + 24, areaY + 382, bw, 54, 'FERMA VIDEO (STOP)', 'live_stop', stopVideo, {
                         primary: true,
                         color: '#e1001a'
-                    });
-                    drawInteractiveBtn(cv, t, sideX + 24, areaY + 230, bw, 48, 'Allarga a Schermo Intero (Wide)', 'live_wide', toggleAspectMode);
-                    drawInteractiveBtn(cv, t, sideX + 24, areaY + 292, bw, 48, 'Cambia Canale RTSP (' + api.rtspPath + ')', 'live_rtsp', cycleRtspPreset);
-                    drawInteractiveBtn(cv, t, sideX + 24, areaY + 354, bw, 48, 'Apri Archivio Registrazioni (' + api.clips.length + ')', 'live_arch', function () {
-                        activeTab = 1;
-                        render();
                     });
                 }
                 return;
             }
 
-            // Schermata Standby / Ponte Uplink MGU Store
-            G.panel(cv, t, 24, 46, 940, 460, 'Connessione 70mai via MGU Store Wi-Fi');
+            // Schermata Standby
+            G.panel(cv, t, 24, 46, 940, 460, '70mai A810 — Motore Video GPU su Base RideTube');
 
             var connected = api.status === 'CONNECTED_WIFI' || api.status === 'CONNECTED_USB';
             var stColor = connected ? '#2fd27a' : (api.status === 'PROBING' ? '#2a8cff' : t.warn);
-            var stTitle = player.state === 'STARTING'
-                ? 'AVVIO STREAMING VIDEO IN CORSO...'
-                : (connected ? '70MAI CONNESSA TRAMITE MGU STORE (' + api.ip + ')' : 'COLLEGA IL WI-FI DI MGU STORE ALLA 70MAI');
+            var stTitle = connected
+                ? ('PRONTO: ' + (api.status === 'CONNECTED_WIFI' ? ('70MAI WI-FI (' + api.ip + ')') : ('ARCHIVIO USB (' + api.clips.length + ' FILE)')))
+                : 'COLLEGA WI-FI MGU STORE ALLA 70MAI O INSERISCI USB';
 
             G.pill(cv, t, 48, 104, 892, 42, stTitle, { color: stColor, size: 18, spacing: 1 });
 
-            cv.text('Wi-Fi MGU Store:', 48, 180, 17, t.dim, { font: 'bold' });
-            cv.text(trimStr(api.uplink ? api.uplink.summary : '--', 54), 230, 180, 19, api.uplink && api.uplink.found ? '#2fd27a' : t.warn, { font: 'bold' });
+            cv.text('Motore Video:', 48, 178, 17, t.dim, { font: 'bold' });
+            cv.text(trimStr(player.getDecoderSummary(), 56), 210, 178, 18, player.toolConnected ? '#2fd27a' : t.warn, { font: 'bold' });
 
-            cv.text('Endpoint RTSP:', 48, 216, 17, t.dim, { font: 'bold' });
-            cv.text(api.getLiveRtspUrl() + '  (' + api.portsInfo + ')', 230, 216, 17, t.accent2, { font: 'bold' });
+            cv.text('Wi-Fi Store:', 48, 214, 17, t.dim, { font: 'bold' });
+            cv.text(trimStr(api.uplink ? api.uplink.summary : '--', 56), 210, 214, 18, api.uplink && api.uplink.found ? '#2fd27a' : t.dim, { font: 'bold' });
 
-            var detailMsg = player.installMsg || player.lastError || api.lastError || ('Trovati ' + api.clips.length + ' video sulla scheda SD/USB.');
-            cv.roundRect(48, 242, 892, 66, 12, withAlpha('#ffffff', 0.05));
-            cv.text(trimStr(detailMsg, 78), 66, 282, 17, player.state === 'ERROR' ? t.crit : (player.installing ? '#2fd27a' : t.text));
+            var detailMsg = actionNotice || player.lastError || player.installError || api.lastError ||
+                            ('Trovati ' + api.clips.length + ' file MP4. I video H.264 partono subito in GPU (ytdec); 4K HEVC/RTSP usano il modulo aggiuntivo.');
+            cv.roundRect(48, 240, 892, 68, 12, withAlpha('#ffffff', 0.05));
+            cv.text(trimStr(detailMsg, 82), 66, 281, 16, (player.lastError || player.installError) ? t.crit : t.text);
 
-            if (player.needsDecoderInstall() || player.installing) {
-                var dlLabel = player.installing
-                    ? ('SCARICAMENTO DECODER: ' + player.installProgress + '%...')
-                    : 'INSTALLA DECODER MGU (1 VOLTA)';
-                drawInteractiveBtn(cv, t, 48, 332, 434, 62, dlLabel, 'btn_dl_dec', triggerDecoderInstall, {
-                    primary: true,
-                    color: '#2fd27a'
-                });
-            } else {
-                drawInteractiveBtn(cv, t, 48, 332, 434, 62, 'AVVIA LIVE RTSP', 'btn_start_live', toggleLiveOrStop, {
-                    primary: true,
-                    color: '#2a8cff'
-                });
-            }
-            drawInteractiveBtn(cv, t, 506, 332, 434, 62, 'SCANSIONA WI-FI STORE / USB', 'btn_rescan', triggerScan, {
+            drawInteractiveBtn(cv, t, 48, 330, 434, 62, 'ARCHIVIO VIDEO (' + api.clips.length + ')', 'btn_goto_arch', function () {
+                activeTab = 1;
+                render();
+            }, { primary: api.clips.length > 0, color: '#2a8cff' });
+
+            drawInteractiveBtn(cv, t, 506, 330, 434, 62, 'AVVIA LIVE RTSP', 'btn_start_live', toggleLiveOrStop, {
+                primary: api.status === 'CONNECTED_WIFI',
+                color: '#2fd27a'
+            });
+
+            drawInteractiveBtn(cv, t, 48, 410, 434, 54, 'SCANSIONA WI-FI / USB', 'btn_rescan', triggerScan, {
                 active: api.status === 'PROBING'
             });
 
-            drawInteractiveBtn(cv, t, 48, 412, 434, 54, 'ARCHIVIO VIDEO (' + api.clips.length + ')', 'btn_goto_arch', function () {
-                activeTab = 1;
-                render();
-            });
-            drawInteractiveBtn(cv, t, 506, 412, 434, 54, 'STREAM: ' + api.rtspPath, 'btn_cycle_rtsp', cycleRtspPreset);
+            if (player.toolConnected && !player.hevcReady) {
+                var hevcLbl = player.installing
+                    ? ('SCARICAMENTO 4K HEVC: ' + player.installProgress + '%')
+                    : 'SCARICA MODULO 4K HEVC / RTSP';
+                drawInteractiveBtn(cv, t, 506, 410, 434, 54, hevcLbl, 'btn_hevc_dl', triggerHevcInstall, {
+                    active: true,
+                    color: '#2fd27a'
+                });
+            } else {
+                drawInteractiveBtn(cv, t, 506, 410, 434, 54, 'STREAM: ' + api.rtspPath, 'btn_cycle_rtsp', cycleRtspPreset);
+            }
 
-            // Colonna destra: Istruzioni uso tramite MGU Store Uplink
-            G.panel(cv, t, 984, 46, 592, 460, 'Come collegarla da MGU Store');
+            // Colonna destra: Stato architettura RideTube
+            G.panel(cv, t, 984, 46, 592, 460, 'Stato Componenti MGU');
             var ipModeLabel = (settings.get('cameraIp') || 'auto') === 'auto' ? ('AUTO -> ' + api.ip) : api.ip;
             var infoRows = [
-                ['1. ACCENDI HOTSPOT 70MAI', 'Attiva il Wi-Fi sulla dashcam 70mai A810 (2.4 GHz)'],
-                ['2. WI-FI DI MGU STORE', 'In MGU Store -> Impostazioni -> Wi-Fi scegli 70mai_A810'],
-                ['3. GATEWAY RILEVATO', ipModeLabel + '  |  ' + api.clips.length + ' file trovati'],
-                ['4. ALTERNATIVA USB', 'Oppure inserisci la MicroSD in un lettore USB in auto']
+                ['1. STRUMENTO MGU-VIDEODEC', player.toolConnected ? 'Attivo (/run/mgu-videodec/ctl.sock)' : 'Installa da MGU Store e riavvia MGU'],
+                ['2. GPU H.264 (YTDEC RIDETUBE)', player.ytdecReady ? 'Pronto in hardware (0 download!)' : 'In attesa del servizio'],
+                ['3. SUPPORTO 4K HEVC & RTSP', player.hevcReady ? 'Installato e verificato in cache' : (player.installing ? ('Download ' + player.installProgress + '%...') : 'Auto-download appena c\'e\' Hotspot')],
+                ['4. SORGENTE 70MAI / USB', ipModeLabel + '  •  ' + api.clips.length + ' video rilevati']
             ];
             for (var i = 0; i < infoRows.length; i++) {
-                var ry = 118 + i * 62;
-                cv.text(infoRows[i][0], 1008, ry, 15, t.accent2, { font: 'bold' });
+                var ry = 116 + i * 62;
+                cv.text(infoRows[i][0], 1008, ry, 14, t.accent2, { font: 'bold' });
                 cv.text(infoRows[i][1], 1008, ry + 24, 17, '#ffffff');
                 cv.fillRect(1008, ry + 38, 544, 1, withAlpha(t.tick, 0.22));
             }
@@ -361,7 +497,7 @@ mgu.run({
             drawInteractiveBtn(cv, t, 1008, 384, 264, 54, 'IP: ' + ((settings.get('cameraIp') || 'auto').toUpperCase()), 'btn_cycle_ip', cycleCameraIp);
             drawInteractiveBtn(cv, t, 1288, 384, 264, 54, 'FORMATO: ' + (settings.get('aspectMode') || '16:9').toUpperCase(), 'btn_aspect_home', toggleAspectMode);
 
-            cv.text('Permesso mguInternet attivo: comunica direttamente col Wi-Fi MGU Store', 1280, 476, 14, '#2fd27a', { align: 'center', font: 'bold' });
+            cv.text('Zero-Copy GPU Video Layer (mgu-render/1 + ytdec)', 1280, 476, 14, '#2fd27a', { align: 'center', font: 'bold' });
         }
 
         /* ==========================================================================
@@ -419,7 +555,7 @@ mgu.run({
                     G.pill(cv, t, 64, ry + 10, 132, 34, clip.type.toUpperCase(), { color: badgeCol, size: 14, spacing: 1 });
                     cv.text(trimStr(clip.filename, 44), 216, ry + 34, 21, '#ffffff', { font: 'bold' });
 
-                    var meta = clip.source.toUpperCase() + (clip.sizeMb ? ('  |  ' + clip.sizeMb + ' MB') : '') + '  |  RIPRODUCI >';
+                    var meta = clip.source.toUpperCase() + (clip.sizeMb ? ('  |  ' + clip.sizeMb + ' MB') : '') + '  |  RIPRODUCI GPU >';
                     cv.text(meta, 48 + rw - 22, ry + 33, 16, isSel ? '#ffffff' : t.dim, { align: 'right', font: 'bold' });
 
                     cv.target(48, ry, rw, 54, function () {
@@ -442,18 +578,18 @@ mgu.run({
         }
 
         /* ==========================================================================
-         * SCHEDA 3: DIAGNOSTICA UPLINK MGU STORE & PORTE 70MAI
+         * SCHEDA 3: DIAGNOSTICA UPLINK MGU STORE & STRUMENTO MGU-VIDEODEC
          * ========================================================================== */
         function drawDiagTab(cv, t) {
-            G.panel(cv, t, 24, 46, 1552, 460, 'Diagnostica Uplink Wi-Fi MGU Store <-> 70mai A810');
+            G.panel(cv, t, 24, 46, 1552, 460, 'Diagnostica Uplink MGU Store & Strumento mgu-videodec');
 
             var rows = [
-                ['UPLINK MGU STORE', trimStr(api.uplink ? api.uplink.summary : 'Non rilevato', 68)],
-                ['STATO & PORTE TCP', api.status + '   |   ' + api.portsInfo],
-                ['GATEWAY / IP TARGET', 'Modalita\': ' + (settings.get('cameraIp') || 'auto').toUpperCase() + '  ->  IP attivo: ' + api.ip],
+                ['STRUMENTO MGU-VIDEODEC', player.toolConnected ? 'CONNESSO (/run/mgu-videodec/ctl.sock)' : 'NON CONNESSO (installa strumento e riavvia MGU)'],
+                ['DECODER DISPONIBILI', trimStr(player.getDecoderSummary(), 70)],
+                ['LEASE WI-FI MGU STORE', trimStr(api.uplink ? api.uplink.summary : 'Non rilevato', 70)],
+                ['STATO & PORTE 70MAI', api.status + '   |   ' + api.portsInfo + '   |   IP: ' + api.ip],
                 ['ENDPOINT RTSP', api.getLiveRtspUrl()],
-                ['RISPOSTA HTTP 70MAI', trimStr(api.devInfo || api.lastError || 'Nessuna risposta HTTP', 68)],
-                ['DECODER VIDEO MGU', trimStr(player.getDecoderSummary() + ' (' + player.w + 'x' + player.h + ')', 68)]
+                ['ULTIMO MESSAGGIO', trimStr(player.lastError || player.installError || api.devInfo || api.lastError || 'Tutto regolare', 70)]
             ];
 
             for (var i = 0; i < rows.length; i++) {
@@ -466,8 +602,9 @@ mgu.run({
             drawInteractiveBtn(cv, t, 52, 434, 340, 52, 'SCANSIONA UPLINK ORA', 'diag_scan', triggerScan, { primary: true });
             drawInteractiveBtn(cv, t, 412, 434, 360, 52, 'MODALITA IP: ' + (settings.get('cameraIp') || 'auto').toUpperCase(), 'diag_ip', cycleCameraIp);
             drawInteractiveBtn(cv, t, 792, 434, 360, 52, 'CANALE RTSP (' + api.rtspPath + ')', 'diag_rtsp', cycleRtspPreset);
-            drawInteractiveBtn(cv, t, 1172, 434, 376, 52, player.installing ? ('DOWNLOAD ' + player.installProgress + '%') : 'INSTALLA DECODER MGU', 'diag_dec', triggerDecoderInstall, {
-                active: !player.needsDecoderInstall()
+            var hevcBtnTxt = player.hevcReady ? '4K HEVC INSTALLATO OK' : (player.installing ? ('DOWNLOAD ' + player.installProgress + '%') : 'SCARICA MODULO 4K HEVC');
+            drawInteractiveBtn(cv, t, 1172, 434, 376, 52, hevcBtnTxt, 'diag_dec', triggerHevcInstall, {
+                active: player.hevcReady
             });
         }
 
@@ -482,10 +619,8 @@ mgu.run({
 
         function render() {
             var moving = isDriving();
-            if (moving && (player.state === 'PLAYING' || player.state === 'STARTING')) {
-                player.stop();
-                hasVideoFrame = false;
-                ui.text('BTN_PLAY', 'Live / Play');
+            if (moving && (player.state === 'PLAYING' || player.state === 'PAUSED' || player.state === 'STARTING')) {
+                stopVideo();
             }
 
             var t = ctx.theme();
@@ -506,9 +641,9 @@ mgu.run({
             return ui.image('MAIN_GFX', cv);
         }
 
-        ctx.loop('MAIN', 20, render);
+        ctx.loop('MAIN', 15, render);
         return render().then(function () {
-            log.info('70mai A810 v2.2.0 initialized (MGU Store mgu-uplink + mguInternet enabled)');
+            log.info('70mai A810 v2.4.0 initialized on RideTube base (mgu-videodec + mgu-render/1 video layer)');
         });
     }
 });

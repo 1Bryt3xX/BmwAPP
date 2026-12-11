@@ -1,8 +1,8 @@
 {
   "id": "dashcam_70mai",
   "title": "70mai A810",
-  "description": "Client nativo 70mai A810 per BMW iDrive 7 collegato direttamente tramite il Wi-Fi di MGU Store (mgu-uplink + mguInternet) o USB. Pacchetto ultra-leggero (< 1 MB) con supporto GStreamer nativo e installatore streaming decoder on-demand.",
-  "version": "2.3.0",
+  "description": "Client nativo 70mai A810 per BMW iDrive 7 su base RideTube: si collega via Wi-Fi MGU Store (mgu-uplink) o USB e riproduce i video nel layer GPU zero-copy di mgu-render tramite lo strumento mgu-videodec (ytdec hardware Intel HD 505 + supporto 4K HEVC/RTSP).",
+  "version": "2.4.0",
   "vendor": "custom",
   "loggingId": "OAA7",
   "mguInternet": true,
@@ -38,7 +38,7 @@
       "type": "choice",
       "default": "auto",
       "options": [
-        ["auto", "Auto (Gateway Wi-Fi di MGU Store)"],
+        ["auto", "Auto (Lease Wi-Fi di MGU Store)"],
         ["192.168.0.1", "70mai Standard (192.168.0.1)"],
         ["192.72.1.1", "70mai Novatek (192.72.1.1)"],
         ["192.168.1.1", "Alternativo (192.168.1.1)"],
@@ -62,19 +62,8 @@
       "type": "choice",
       "default": "16:9",
       "options": [
-        ["16:9", "16:9 Originale (non deformato)"],
-        ["wide", "Panoramico Schermo Intero"]
-      ]
-    },
-    {
-      "key": "videoRes",
-      "label": "Risoluzione decodifica MGU",
-      "type": "choice",
-      "default": "960x540",
-      "options": [
-        ["960x540", "960 x 540 (Fluido 25 fps)"],
-        ["1280x720", "1280 x 720 (HD)"],
-        ["640x360", "640 x 360 (Bassa latenza)"]
+        ["16:9", "16:9 Con Controlli Laterali"],
+        ["wide", "Schermo Intero (1600x520)"]
       ]
     },
     {

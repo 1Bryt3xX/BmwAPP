@@ -91,14 +91,38 @@ function readLinuxGateways() {
     return map;
 }
 
+function readJsonSafe(p) {
+    try {
+        if (!fs.existsSync(p)) return null;
+        return JSON.parse(fs.readFileSync(p, 'utf8'));
+    } catch (e) {
+        return null;
+    }
+}
+
 /**
  * Rileva lo stato dell'uplink Wi-Fi/USB gestito da MGU Store (mgu-uplink).
- * Ritorna: { found, iface, localIp, gateway, summary, allInterfaces }
+ * Legge prima il lease ufficiale di mgu-uplink (<dataDir>/uplink.json o /run/mgu-uplink/lease.json)
+ * perche' mgu-uplink mette il gateway nella routing table 110 (non in /proc/net/route!).
  */
-function detectMguUplink() {
+function detectMguUplink(dataDir) {
+    var lease = (dataDir && readJsonSafe(path.join(dataDir, 'uplink.json'))) ||
+                readJsonSafe('/run/mgu-uplink/lease.json');
     var routeGws = readLinuxGateways();
     var candidates = [];
     var allList = [];
+
+    if (lease && lease.ip) {
+        var leaseGw = lease.router || guessGateway24(lease.ip);
+        candidates.push({
+            iface: lease.interface || 'mgu-uplink',
+            localIp: lease.ip,
+            gateway: leaseGw,
+            dns: Array.isArray(lease.dns) ? lease.dns : [],
+            preferred: true,
+            fromLease: true
+        });
+    }
 
     try {
         var ifaces = os.networkInterfaces();
@@ -113,19 +137,21 @@ function detectMguUplink() {
                 allList.push(name + ':' + info.address);
 
                 if (isInternalBmwInterface(name, info.address)) continue;
+                if (lease && lease.ip === info.address) continue;
                 var gw = routeGws[name] || guessGateway24(info.address);
                 candidates.push({
                     iface: name,
                     localIp: info.address,
                     gateway: gw,
-                    preferred: isPreferredUplinkName(name)
+                    preferred: isPreferredUplinkName(name),
+                    fromLease: false
                 });
             }
         }
     } catch (e) {}
 
-    // Ordina dando priorita' a wlan0 / usb0 (le interfacce usate da mgu-uplink su MGU Store)
     candidates.sort(function (a, b) {
+        if (a.fromLease !== b.fromLease) return a.fromLease ? -1 : 1;
         if (a.preferred !== b.preferred) return a.preferred ? -1 : 1;
         return 0;
     });
@@ -147,8 +173,9 @@ function detectMguUplink() {
         iface: best.iface,
         localIp: best.localIp,
         gateway: best.gateway,
+        fromLease: !!best.fromLease,
         candidates: candidates,
-        summary: best.iface + ' (' + best.localIp + ' -> GW ' + best.gateway + ')'
+        summary: best.iface + ' (' + best.localIp + ' -> GW ' + best.gateway + (best.fromLease ? ' [lease]' : '') + ')'
     };
 }
 
@@ -279,7 +306,8 @@ function MaiA810Client(ctx, log) {
     this.ip = '192.168.0.1';
     this.rtspPath = '/livestream/12';
 
-    this.uplink = detectMguUplink();
+    this.dataDir = (ctx && ctx.dataDir) || process.cwd();
+    this.uplink = detectMguUplink(this.dataDir);
     this.status = 'DISCONNECTED';
     this.lastError = 'In attesa di scansione uplink MGU Store...';
     this.devInfo = null;
@@ -331,7 +359,7 @@ MaiA810Client.prototype.scan = function () {
     self.scanning = true;
     self.status = 'PROBING';
     self.lastError = null;
-    self.uplink = detectMguUplink();
+    self.uplink = detectMguUplink(self.dataDir);
 
     var candidates = self._buildCandidateIps();
     var foundClips = [];

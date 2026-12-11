@@ -11,7 +11,8 @@
     ],
     "requires": {
       "idrive7-renderd": "2.1.7",
-      "mgu-inputgate": "1.0.0"
+      "mgu-inputgate": "1.0.0",
+      "mgu-videodec": "1.0.0"
     },
     "build": {
       "python": "kit/tools/build.py",
@@ -70,6 +71,15 @@
         "checkAfterSeconds": 120,
         "healthySeconds": 60
       }
+    },
+    {
+      "id": "mgu-videodec",
+      "path": "kit/videodec/prebuilt",
+      "title": "MGU Video Decoder (RideTube base)",
+      "description": "Servizio di decodifica video zero-copy basato su RideTube (ytdec hardware GPU Intel HD 505 + mgu-python MP4/RTSP demuxer) per le app video su BMW iDrive 7",
+      "mguHmi": [
+        "ID7"
+      ]
     }
   ]
 }

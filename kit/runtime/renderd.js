@@ -38,6 +38,7 @@ const CLAIM = 9, TOUCH = 105, CLOSED = 106;
 const X = { MODE: 0x4d520001, GRAB: 0x4d520002, PIXMAP: 0x4d520003, PIXELS: 0x4d520004, READY: 0x4d520101, STATE: 0x4d520102, CCU: 0x4d520103 };
 const X_MODE_LAYER = 1;
 const PIX_RGBA_OPAQUE = 2;
+const VIDEO = 13, DROP_VIDEO = 14;
 
 function nativeFrameWords(src) {
     const out = new Uint32Array(src);
@@ -68,6 +69,7 @@ function nativeFrameWords(src) {
             i += 6;
             break;
         }
+        case OP.VIDEO: i += 6; break;
         default: return out;
         }
     }
@@ -97,7 +99,7 @@ class RenderClient extends EventEmitter {
         this.placement = null;
         this.visible = false;
         this.inbuf = Buffer.alloc(0);
-        this.sent = { atlas: new Set(), ramp: new Set(), layer: new Set(), image: new Map(), pixmap: new Map() };
+        this.sent = { atlas: new Set(), ramp: new Set(), layer: new Set(), image: new Map(), pixmap: new Map(), video: new Map() };
         this.stats = null;
         this.waiting = false;        // a frame was sent, no tick back yet
         this.retry = null;
@@ -201,7 +203,7 @@ class RenderClient extends EventEmitter {
         if (this.sock) this.sock.destroy();
         if (this.fd !== null) { fs.closeSync(this.fd); this.fd = null; }
     }
-    _reset() { this.sent.atlas.clear(); this.sent.ramp.clear(); this.sent.layer.clear(); this.sent.image.clear(); this.sent.pixmap.clear(); this.waiting = false; }
+    _reset() { this.sent.atlas.clear(); this.sent.ramp.clear(); this.sent.layer.clear(); this.sent.image.clear(); this.sent.pixmap.clear(); this.sent.video.clear(); this.waiting = false; }
     _write(b) {
         if (this.fd !== null) { fs.writeSync(this.fd, b); return true; }
         return this.sock && this.connected ? this.sock.write(b) : false;
@@ -376,6 +378,21 @@ class RenderClient extends EventEmitter {
     }
     dropLayer(id) {
         if (this.sent.layer.delete(id) && this.ready) this._write(this._u32msg(M.DROP_LAYER, [id]));
+    }
+
+    /**
+     * mgu-render/1: frames another program writes to `path` (/dev/shm/mgu-video-<name>), drawn with
+     * Recorder.video(id, ...). Sent once per connection and size (a resize drops videos); call again each frame.
+     */
+    video(id, path) {
+        if (!this.ready || !this.native || this.sent.video.get(id) === path) return;
+        const p = Buffer.alloc(4 + Buffer.byteLength(path) + 1);
+        p.writeUInt32LE(id, 0); p.write(path, 4);
+        this._write(msg(VIDEO, p));
+        this.sent.video.set(id, path);
+    }
+    dropVideo(id) {
+        if (this.sent.video.delete(id) && this.ready) this._write(this._u32msg(DROP_VIDEO, [id]));
     }
 
     /** Send a recorded frame (record.js Recorder). Returns false if not connected. */
